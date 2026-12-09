@@ -40,6 +40,7 @@ use crate::friction::{self, ledger, transcript, Category, Cause, Finding, Run};
 use crate::model::{Tier, TimeWindow};
 use crate::pact_events::{self, Event};
 use crate::pact_messages::{self, Message, Receipts};
+use crate::pact_plan;
 use crate::worktree;
 
 const SCHEMA: u32 = 1;
@@ -55,6 +56,9 @@ pub struct Report {
     gap_secs: i64,
     sources: Sources,
     runs: Vec<Run>,
+    /// Beads, waves and the plan's critical path; `null` when no row names a
+    /// bead and no plan was read.
+    plan: Option<friction::plan::PlanReport>,
     agents: Vec<AgentRow>,
     summary: Vec<CategorySummary>,
     findings: Vec<Finding>,
@@ -73,6 +77,8 @@ struct Sources {
     messages_present: bool,
     messages_in_window: usize,
     read_receipts: bool,
+    /// `present`, `absent`, or `unreadable: <reason>`.
+    plan: String,
     transcripts: usize,
     transcripts_keyed: usize,
     transcripts_inferred: usize,
@@ -136,6 +142,10 @@ const UNKNOWABLE: &[&str] = &[
     "whether a retried command failed for a transient reason (a lock, the network)",
 ];
 
+/// Replaces the `task dependencies` line when `.pact/plan.json` was read.
+const PLANNED_DEPS: &str =
+    "task dependencies outside .pact/plan.json and the handoff threads: a dependency nobody wrote down is invisible";
+
 pub fn run(args: &FrictionArgs, json: bool) -> Result<u8> {
     let worktrees = worktree::worktrees(&args.repo)?;
     let dirs: Vec<PathBuf> = worktree::session_dirs(&args.repo)?
@@ -180,6 +190,13 @@ pub(crate) fn analyse(
         .filter(|m| window.contains(m.at))
         .collect();
     let receipts = Receipts::read(repo);
+    let plan_read = pact_plan::read(&pact_plan::plan_path(repo));
+    let (plan, plan_source) = match &plan_read {
+        pact_plan::Read::Present(p) => (Some(p), "present".to_string()),
+        pact_plan::Read::Absent => (None, "absent".to_string()),
+        pact_plan::Read::Unreadable(why) => (None, format!("unreadable: {why}")),
+    };
+    let plan_present = plan.is_some();
 
     // Transcripts, with the attribution `sessions` gave them.
     let mut sessions_out: Vec<transcript::Session> = Vec::new();
@@ -235,6 +252,8 @@ pub(crate) fn analyse(
         findings.extend(transcript::session(s));
     }
     findings.extend(transcript::across(&sessions_out));
+    let plan_report = friction::plan::analyse(&in_window, &msgs, plan, args.gap.num_seconds());
+    findings.extend(friction::plan::findings(plan_report.as_ref(), &in_window));
     let mut findings = friction::corroborate(findings);
     let runs = friction::runs(&in_window, args.gap.num_seconds(), &waits);
 
@@ -276,6 +295,7 @@ pub(crate) fn analyse(
             messages_present: store.present,
             messages_in_window: msgs.len(),
             read_receipts: !receipts.is_empty(),
+            plan: plan_source,
             transcripts: sessions_out.len(),
             transcripts_keyed: keyed,
             transcripts_inferred: inferred,
@@ -284,9 +304,18 @@ pub(crate) fn analyse(
         summary: summarise(&findings),
         recommendations: recommend(&findings),
         runs,
+        plan: plan_report,
         agents,
         findings,
-        unknowable: UNKNOWABLE.to_vec(),
+        unknowable: UNKNOWABLE
+            .iter()
+            .map(
+                |u| match (u.starts_with("task dependencies"), plan_present) {
+                    (true, true) => PLANNED_DEPS,
+                    _ => *u,
+                },
+            )
+            .collect(),
     }
 }
 
@@ -438,6 +467,141 @@ fn stamp(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+/// Median and maximum of the values at or above `min`, with the bead the
+/// maximum belongs to.
+fn spread<'a>(
+    vals: impl Iterator<Item = (&'a str, i64)>,
+    min: i64,
+) -> Option<(usize, i64, i64, &'a str)> {
+    let mut v: Vec<(&str, i64)> = vals.filter(|(_, s)| *s >= min).collect();
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by_key(|(_, s)| *s);
+    let (max_bead, max) = *v.last()?;
+    Some((v.len(), v[v.len() / 2].1, max, max_bead))
+}
+
+fn plan_digest(p: &friction::plan::PlanReport, w: &mut dyn Write) -> io::Result<()> {
+    use friction::plan::{DISPATCH_MIN_SECS, MERGE_LAG_MIN_SECS};
+    let seen = p.beads.iter().filter(|b| b.start.is_some()).count();
+    let planned = p.beads.iter().filter(|b| b.planned).count();
+    let source = match (p.source, p.plan_at) {
+        ("plan.json", Some(at)) => format!("plan.json written {}", stamp(at)),
+        ("plan.json", None) => "plan.json".to_string(),
+        _ => "no plan: beads from the ledger alone".to_string(),
+    };
+    writeln!(
+        w,
+        "\nWAVES AND BEADS ({source}; {planned} planned, {seen} with ledger rows, {} unplanned, {} merge(s))",
+        p.unplanned.len(),
+        p.merges
+    )?;
+    if !p.waves.is_empty() {
+        writeln!(
+            w,
+            "  wave  beads  start                 span       gap to next  gates"
+        )?;
+        for wv in &p.waves {
+            let gap = match wv.gap_after_secs {
+                Some(g) if g < 0 => format!("overlap {}", friction::human(-g)),
+                Some(g) => friction::human(g),
+                None => "—".to_string(),
+            };
+            writeln!(
+                w,
+                "  {:>4}  {:>2}/{:<2}  {:<20}  {:>9}  {:>11}  {}",
+                wv.wave,
+                wv.seen,
+                wv.planned,
+                wv.start.map_or_else(|| "not started".to_string(), stamp),
+                wv.span_secs
+                    .map_or_else(|| "—".to_string(), friction::human),
+                gap,
+                wv.gates.join(" ")
+            )?;
+        }
+    }
+    let mut spans: Vec<(&str, i64)> = p
+        .beads
+        .iter()
+        .filter_map(|b| Some((b.bead.as_str(), b.span_secs?)))
+        .collect();
+    spans.sort_by_key(|s| std::cmp::Reverse(s.1));
+    if !spans.is_empty() {
+        let top: Vec<String> = spans
+            .iter()
+            .take(5)
+            .map(|(b, s)| format!("{b} {}", friction::human(*s)))
+            .collect();
+        writeln!(w, "  longest lease windows (first row → close; a lower bound on the work when leases are taken late): {}", top.join(" · "))?;
+    }
+    let handoff = p
+        .beads
+        .iter()
+        .filter(|b| b.closed_from == Some("handoff"))
+        .count();
+    let approx = p
+        .beads
+        .iter()
+        .filter(|b| b.closed_from == Some("last-release"))
+        .count();
+    writeln!(
+        w,
+        "  close times: {handoff} from handoff messages, {approx} approximated by the last release"
+    )?;
+    let dispatch = spread(
+        p.beads
+            .iter()
+            .filter_map(|b| Some((b.bead.as_str(), b.dispatch_secs?))),
+        DISPATCH_MIN_SECS,
+    );
+    if let Some((n, med, max, bead)) = dispatch {
+        writeln!(
+            w,
+            "  dispatch delay ≥ {}: {n} bead(s), median {}, longest {} ({bead}) — estimated",
+            friction::human(DISPATCH_MIN_SECS),
+            friction::human(med),
+            friction::human(max)
+        )?;
+    }
+    let lag = spread(
+        p.beads
+            .iter()
+            .filter_map(|b| Some((b.bead.as_str(), b.merge_lag_secs?))),
+        MERGE_LAG_MIN_SECS,
+    );
+    if let Some((n, med, max, bead)) = lag {
+        writeln!(
+            w,
+            "  merge lag ≥ {}: {n} bead(s), median {}, longest {} ({bead}) — measured",
+            friction::human(MERGE_LAG_MIN_SECS),
+            friction::human(med),
+            friction::human(max)
+        )?;
+    }
+    if p.critical_path.len() > 1 {
+        let chain: Vec<&str> = p.critical_path.iter().map(|s| s.bead.as_str()).collect();
+        let first = p.critical_path.last().and_then(|s| s.start);
+        let last = p.critical_path.first().and_then(|s| s.available);
+        let total = first
+            .zip(last)
+            .map(|(a, b)| {
+                format!(
+                    ", {} from first start to last available",
+                    friction::human((b - a).num_seconds())
+                )
+            })
+            .unwrap_or_default();
+        writeln!(
+            w,
+            "  critical path (estimated, plan edges{total}): {}",
+            chain.join(" ← ")
+        )?;
+    }
+    Ok(())
+}
+
 fn digest(r: &Report, timeline: bool, w: &mut dyn Write) -> io::Result<()> {
     let s = &r.sources;
     writeln!(w, "recount friction — {}", r.repo.display())?;
@@ -511,6 +675,9 @@ fn digest(r: &Report, timeline: bool, w: &mut dyn Write) -> io::Result<()> {
             w,
             "  agent-time is the sum of each agent's first→last ledger activity: bounds, not continuous work"
         )?;
+    }
+    if let Some(p) = &r.plan {
+        plan_digest(p, w)?;
     }
 
     writeln!(w, "\nFRICTION SUMMARY")?;

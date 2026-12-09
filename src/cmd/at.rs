@@ -970,6 +970,8 @@ mod tests {
             kind: None,
             holder: None,
             ttl_secs: None,
+            bead: None,
+            worktree: None,
         }
     }
 

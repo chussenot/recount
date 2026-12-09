@@ -1310,6 +1310,8 @@ mod tests {
             kind: None,
             holder: None,
             ttl_secs: None,
+            bead: None,
+            worktree: None,
         };
         assert_eq!(bead(&e), Some("recount-1cw.9"));
         assert_eq!(

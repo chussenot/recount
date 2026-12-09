@@ -39,9 +39,18 @@ pub struct Message {
     /// The paths a message is about (`--to-owner-of`, watch notices).
     pub about: Vec<String>,
     pub in_reply_to: Option<String>,
+    /// The thread it was posted in. pact threads handoffs as `bead:<id>`.
+    pub thread: Option<String>,
+    /// On a `handoff`: the bead whose closing produced it.
+    pub handoff_from: Option<String>,
 }
 
 impl Message {
+    /// The bead a `bead:<id>` thread is about, if it is one.
+    pub fn thread_bead(&self) -> Option<&str> {
+        self.thread.as_deref()?.strip_prefix("bead:")
+    }
+
     /// Written by pact on an agent's behalf, not by the agent.
     pub fn is_notice(&self) -> bool {
         self.kind == "watch-notice"
@@ -63,6 +72,10 @@ struct Row {
     about: Vec<String>,
     #[serde(default)]
     in_reply_to: Option<String>,
+    #[serde(default)]
+    thread: Option<String>,
+    #[serde(default)]
+    handoff_from: Option<String>,
 }
 
 /// The store, plus how many lines it could not read.
@@ -108,6 +121,8 @@ pub fn read(path: &Path) -> Messages {
                 kind: r.kind.unwrap_or_else(|| "mail".to_string()),
                 about: r.about,
                 in_reply_to: r.in_reply_to,
+                thread: r.thread,
+                handoff_from: r.handoff_from,
             }),
             None => out.parse_failures += 1,
         }

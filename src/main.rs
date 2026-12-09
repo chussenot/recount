@@ -36,6 +36,7 @@ mod join;
 mod model;
 mod pact_events;
 mod pact_messages;
+mod pact_plan;
 mod prune;
 mod worktree;
 

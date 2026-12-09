@@ -16,7 +16,7 @@ are trying to do; within a group, read top to bottom.
 | Page | Read it when |
 |---|---|
 | [cli.md](cli.md) | You need the exact contract: every command, flag, exit code and `--json` shape. Checked against the binary in CI. |
-| [friction.md](friction.md) | You want to know where a fleet's time went: waits, dead claims, mail to finished agents, failed retries, re-reads. What is measured, what is estimated, what cannot be known. |
+| [friction.md](friction.md) | You want to know where a fleet's time went: waits, dead claims, mail to finished agents, failed retries, re-reads, late dispatch and late merges against a wave plan. What is measured, what is estimated, what cannot be known. |
 | [limitations.md](limitations.md) | You are about to trust a score. Where the join is weak, where it is wrong, and how its output tells you. |
 | [worked-example.md](worked-example.md) | You want to see one real finding replayed end to end, including the tool giving a wrong answer. |
 | [troubleshooting.md](troubleshooting.md) | A command printed an error, a `doctor` finding or a refusal, and you want to know what it means and what to do. |

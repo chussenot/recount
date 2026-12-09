@@ -115,7 +115,7 @@ and the ownership rule it enforces.
 
 `recount friction` asks where a fleet's time went: waiting on a lease, writing
 to agents that had already gone, retrying a command that failed the same way,
-reading again what compaction took away. A single efficiency number would be
+reading again what compaction took away, leaving finished work unmerged. A single efficiency number would be
 easier to quote. It would also mix measured, estimated and unknown durations
 into one figure that nobody can check, and fill the unknown part with zero.
 
