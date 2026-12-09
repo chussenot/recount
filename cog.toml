@@ -8,7 +8,7 @@ generate_mono_repository_package_tags = true
 branch_whitelist = []
 skip_ci = "[skip ci]"
 skip_untracked = false
-pre_bump_hooks = []
+pre_bump_hooks = ["scripts/set-version.sh {{version}}"]
 post_bump_hooks = []
 pre_package_bump_hooks = []
 post_package_bump_hooks = []
@@ -22,5 +22,3 @@ path = "CHANGELOG.md"
 authors = []
 
 [bump_profiles]
-
-[packages]

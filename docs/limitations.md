@@ -52,6 +52,14 @@ acting under a second name. The row cannot say which, and an identity the ledger
 contradicts is not one. [join.md](join.md#what-the-keyed-tier-does-not-fix) has
 the detail.
 
+pact's own ledger shows the case this exists for, and at a scale that leaves no
+doubt about the cause. Measured 2026-12-09 on the 236 rows pact 0.16.0 and 0.17.0
+wrote there: no row carries `harness_subagent`, and one Claude Code session holds
+session-only rows from 14 different agents, the orchestrator and 13 subagents
+that never declared their own transcript id. recount 0.2.0 answers every one of
+those rows with the orchestrator's transcript as an identity, exit `0`, which is
+wrong for 13 of the 14. From 0.3.0 each is a lead that names all 14 agents.
+
 It cannot catch the other half: a subagent that skipped self-id in a session
 whose parent never wrote a session-only row of its own. The ledger then names one
 agent for the session — the subagent — and recount answers with the parent's
