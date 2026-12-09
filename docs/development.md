@@ -187,6 +187,12 @@ It is a real gate: `mise run check` runs it through `mise run check-docs`,
 and CI runs it after `cargo test`, which has already built the binary it
 reads.
 
+**`scripts/set-version.sh`** — sets the crate's version in `Cargo.toml` and
+`Cargo.lock`. It is `cog.toml`'s pre-bump hook, so `cog bump` produces a
+complete release commit; it updates only recount's own lockfile entry
+(`cargo update --workspace --offline`) and fails if either file did not take the
+new version.
+
 **`scripts/release-notes.sh`** — prints one version's section of
 `CHANGELOG.md`, for `gh release create --notes-file`. The release workflow
 calls it twice: in `integrity`, where an empty section fails the tag before
@@ -276,12 +282,32 @@ owns what the repository says about the binary.
 
 ## Cutting a release
 
-`cog bump` writes the `CHANGELOG.md` section, commits it as
-`chore(version): <x.y.z>` and tags. `Cargo.toml` and `Cargo.lock` must carry the
-same version in that commit — `0.2.0`'s does — but `cog.toml` declares no
-`pre_bump_hooks` to put it there, so check both before you tag; the `integrity`
-job below refuses a tag either one disagrees with. Push the tag and
-`.github/workflows/release.yml` does the rest.
+On an up-to-date `master`, with the cog `mise.toml` pins (7.0.0):
+
+```bash
+cog bump --auto --dry-run     # the version the commits call for
+cog bump --version <x.y.z>    # or --auto, --minor, --patch
+git push origin master <x.y.z>
+```
+
+`cog bump` runs `cog.toml`'s pre-bump hook, `scripts/set-version.sh`, which sets
+`Cargo.toml` and `Cargo.lock` to the new version; then it writes the
+`CHANGELOG.md` section from the commit subjects, commits all three as
+`chore(version): <x.y.z>` and tags that commit. Pushing the tag starts
+`.github/workflows/release.yml`. Until 0.3.0 the version was set by hand, and
+the `integrity` job below exists because a tag whose manifest disagrees with it
+ships a binary whose `--version` lies.
+
+The sections for 0.2.0 onward open with a few paragraphs of prose above cog's
+generated list: what the release changes for a reader, and why. Write it into
+the new section after `cog bump` and before the push, and fold it into the bump
+commit (`git commit --amend -- CHANGELOG.md`, then `git tag -f <x.y.z>`): the
+commit and the tag are still local, and the changelog is what
+`scripts/release-notes.sh` publishes as the release notes.
+
+cog 7 refuses a `cog.toml` with an empty `[packages]` table ("unknown field
+`packages`") before it reads a single commit; 0.3.0 removed it, as pact 0.17.0
+did.
 
 It refuses more than it builds, and the refusals are the point. Before anything
 is compiled, the `integrity` job checks that the tag's commit is an **ancestor

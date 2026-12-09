@@ -14,6 +14,11 @@ rust = "latest"
 # not in a `mise install`. mise.cloud.toml carries the same version as a
 # release URL; move the two together.
 mr-boxington = "1.28.0"
+# cocogitto: `cog bump` cuts a release (docs/development.md, "Cutting a
+# release"). Pinned at 7.0.0, the version pact pins and the one cog.toml is
+# checked against: cog 7 refuses a config that cog 6 accepted, and a release
+# tool that changes under you fails at the moment you least want it to.
+"cargo:cocogitto" = "7.0.0"
 
 # Every Cargo command mise runs — `mise run <task>`, `mise exec -- cargo …`, or
 # plain `cargo` in a shell with mise activated — goes through mbx. This is what

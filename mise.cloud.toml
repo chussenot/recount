@@ -5,10 +5,13 @@
 # cannot list versions for the tools mise.toml names — `mise install` fails on
 # mr-boxington, and on rust's channel lookup. Direct release downloads work, so
 # mbx comes from its pinned release URL instead, at the version mise.toml pins
-# (move the two together). Rust stays rustup's, which the image ships; the
+# (move the two together). So does cog, which mise.toml would otherwise compile
+# from crates.io on every fresh container. Rust stays rustup's, which the image
+# ships; the
 # `[wrappers.cargo]` in mise.toml applies to it all the same.
 [settings]
-disable_tools = ["rust", "mr-boxington"]
+disable_tools = ["rust", "mr-boxington", "cargo:cocogitto"]
 
 [tools]
 "http:mbx" = { version = "1.28.0", url = "https://github.com/jdx/mr-boxington/releases/download/v1.28.0/mbx-x86_64-unknown-linux-gnu.tar.gz" }
+"http:cog" = { version = "7.0.0", url = "https://github.com/cocogitto/cocogitto/releases/download/7.0.0/cocogitto-7.0.0-x86_64-unknown-linux-musl.tar.gz" }

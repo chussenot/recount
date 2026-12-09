@@ -94,6 +94,30 @@ There are no cargo features. The spec refuses a TUI, a daemon, network,
 embeddings and persistence, so there is nothing to gate, and there is exactly
 one build.
 
+### Which pact it reads
+
+Any. There is no pact crate and no shared schema: recount reads
+`.pact/events.jsonl` as JSON lines, takes the ten fields the join uses (`at`,
+`agent`, `path`, `invoked_from`, `detail`, and the attribution chain pact 0.11.0
+began stamping: `harness`, `model`, `harness_session`, `harness_subagent`,
+`branch`) and ignores every other field. A field pact adds later is ignored until
+recount has a use for it; a field it stops writing degrades the answer it fed,
+never the parse.
+
+Checked 2026-12-09 against pact 0.17.0's own ledger: 971 rows written by pact
+0.7.4 through 0.17.0, 0 unparseable. Of the fields pact added after 0.11.0,
+`worktree`, `bead`, `holder_*`, `content_hash` and `head` are read by nothing.
+`bead` is the one that looks like it should be: pact parses the bead id out of
+the lease note when it writes the row, which recount does itself at read time.
+The two agree on 86 of the 96 rows that carry the field; on the other 10 pact
+recorded `follow-ups` from a note reading "study follow-ups: …", which is not a
+bead id, and recount's reading correctly finds none. The mention tiebreaker
+keeps its own reading for that reason.
+
+`testify` reads `pact audit --json` by shape, not by check name, so a check pact
+adds later is testified without a change here; a finding that names no agent and
+moment is passed through rather than failed.
+
 ## Prebuilt binaries
 
 Every version tag — bare `X.Y.Z`, no `v` prefix, the first being `0.1.0` —

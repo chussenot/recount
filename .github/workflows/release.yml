@@ -106,7 +106,7 @@ jobs:
           CARGO_VERSION="${out#version = \"}"
           CARGO_VERSION="${CARGO_VERSION%\"}"
           if [ "$CARGO_VERSION" != "$TAG" ]; then
-            echo "::error::Cargo.toml says $CARGO_VERSION but the tag is $TAG. A tag that disagrees with the manifest ships a binary whose --version lies. Set the version in Cargo.toml and Cargo.lock in the bump commit: cog.toml declares no pre_bump_hooks, so \`cog bump\` writes CHANGELOG.md and the tag but not the manifest."
+            echo "::error::Cargo.toml says $CARGO_VERSION but the tag is $TAG. A tag that disagrees with the manifest ships a binary whose --version lies. Bump with \`cog bump\`: its pre-bump hook, scripts/set-version.sh, sets Cargo.toml and Cargo.lock in the same commit as CHANGELOG.md."
             exit 1
           fi
           echo "Cargo.toml: $CARGO_VERSION"
