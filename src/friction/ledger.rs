@@ -74,7 +74,12 @@ pub fn waits(events: &[&Event]) -> (Vec<Wait>, Vec<Finding>) {
                     end: e.at,
                     refusals: refusals.len(),
                 };
-                findings.push(wait_finding(&w, &refusals, e));
+                // Waiting on a lease it held itself, from another worktree:
+                // `self-refusal` (friction::plan) is the finding, not a wait
+                // on a peer that "needed this path at once".
+                if w.holder.as_deref() != Some(w.waiter.as_str()) {
+                    findings.push(wait_finding(&w, &refusals, e));
+                }
                 if refusals.len() >= STORM {
                     findings.push(storm_finding(&w, &refusals));
                 }
@@ -85,6 +90,11 @@ pub fn waits(events: &[&Event]) -> (Vec<Wait>, Vec<Finding>) {
     }
     for ((waiter, path), refusals) in pending {
         let first = refusals[0];
+        // Refused a path it held itself, from another worktree: that is
+        // `self-refusal` (friction::plan), not a wait on anybody.
+        if first.holder.as_deref() == Some(waiter.as_str()) {
+            continue;
+        }
         let last = refusals[refusals.len() - 1];
         let mut evidence: Vec<Evidence> = refusals
             .iter()
@@ -831,6 +841,8 @@ mod tests {
                 Vec::new()
             },
             in_reply_to: None,
+            thread: None,
+            handoff_from: None,
         }
     }
 

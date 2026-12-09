@@ -24,6 +24,7 @@
 //! reading is [`crate::activity`]. This module only reasons over what they read.
 
 pub mod ledger;
+pub mod plan;
 pub mod transcript;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,6 +49,10 @@ pub enum Category {
     Rework,
     /// Re-reading after context was lost or summarised away.
     Context,
+    /// What sequencing the work costs: dispatch after a dependency closed,
+    /// merge batching, one identity shared across worktrees, work the plan
+    /// did not contain.
+    Orchestration,
 }
 
 impl Category {
@@ -58,6 +63,7 @@ impl Category {
             Category::Tool => "tool",
             Category::Rework => "rework",
             Category::Context => "context",
+            Category::Orchestration => "orchestration",
         }
     }
 }
@@ -524,6 +530,8 @@ mod tests {
             kind: Some(kind.into()),
             holder: None,
             ttl_secs: None,
+            bead: None,
+            worktree: None,
         }
     }
 

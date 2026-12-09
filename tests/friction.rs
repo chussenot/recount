@@ -301,3 +301,171 @@ fn transcripts_alone_still_report_and_an_empty_repo_is_calm() {
     assert_eq!(run.code, 0);
     assert!(run.stdout.contains("nothing to analyse"), "{}", run.stdout);
 }
+
+/// `tests/fixtures3/plan/`: a four-wave plan run by one orchestrator that
+/// holds leases for its sub-agents, with batched merges, handoff messages,
+/// one review-created bead the plan never listed (and merged twice), and one
+/// lease refused to the agent that held it, named only in the refusal's note
+/// as pact writes it. Every expected figure below was worked out by hand
+/// from those three files.
+fn planned() -> Fixture {
+    let f = Fixture::new();
+    f.file3(".pact/events.jsonl", "plan/events.jsonl");
+    f.file3(".pact/messages.jsonl", "plan/messages.jsonl");
+    f.file3(".pact/plan.json", "plan/plan.json");
+    f
+}
+
+fn bead<'a>(doc: &'a Value, id: &str) -> &'a Value {
+    doc["plan"]["beads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["bead"] == id)
+        .unwrap_or_else(|| panic!("no bead {id}"))
+}
+
+#[test]
+fn waves_beads_and_the_critical_path_come_from_the_plan_and_the_ledger() {
+    let doc = friction(&planned(), &["--since", "100000h"]);
+    assert_eq!(doc["sources"]["plan"], "present");
+    let plan = &doc["plan"];
+    assert_eq!(plan["source"], "plan.json");
+    assert_eq!(plan["merges"], 6);
+    assert_eq!(plan["unplanned"], serde_json::json!(["p-x"]));
+
+    let waves: Vec<(u64, u64, Option<u64>)> = plan["waves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| {
+            (
+                w["wave"].as_u64().unwrap(),
+                w["span_secs"].as_u64().unwrap(),
+                w["gap_after_secs"].as_u64(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        waves,
+        [
+            (1, 1500, Some(300)),
+            (2, 6600, Some(480)),
+            (3, 1320, Some(900)),
+            (4, 2400, None)
+        ]
+    );
+    assert_eq!(plan["waves"][2]["gates"], serde_json::json!(["p-g"]));
+
+    // Closed by its own handoff, merged in a batch 70 minutes later.
+    let b = bead(&doc, "p-b");
+    assert_eq!(b["closed_from"], "handoff");
+    assert_eq!(b["merge_lag_secs"], 4200);
+    assert_eq!(b["dispatch_secs"], 300);
+    // No handoff from p-d: its close falls back to the last release.
+    assert_eq!(bead(&doc, "p-d")["closed_from"], "last-release");
+    // A handoff into bead:p-x from p-g is a dependency the plan never had.
+    assert_eq!(bead(&doc, "p-x")["deps"], serde_json::json!(["p-g"]));
+
+    let path: Vec<&str> = plan["critical_path"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["bead"].as_str().unwrap())
+        .collect();
+    assert_eq!(path, ["p-d", "p-g", "p-c", "p-a"]);
+}
+
+#[test]
+fn orchestration_findings_are_measured_or_estimated_and_never_double_counted() {
+    let doc = friction(&planned(), &["--since", "100000h"]);
+
+    let lags: Vec<(String, u64)> = findings(&doc, "merge-lag")
+        .iter()
+        .map(|f| {
+            (
+                f["attribution"].as_str().unwrap().to_string(),
+                f["measured_secs"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        lags,
+        [
+            ("bead p-b".to_string(), 4200),
+            ("bead p-c".to_string(), 1800)
+        ]
+    );
+
+    let delays: Vec<(String, u64)> = findings(&doc, "dispatch-delay")
+        .iter()
+        .map(|f| {
+            assert_eq!(f["confidence"], "STRONG_INDICATION");
+            assert!(
+                f["measured_secs"].is_null(),
+                "a dispatch delay is never measured"
+            );
+            (
+                f["attribution"].as_str().unwrap().to_string(),
+                f["estimated_secs"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        delays,
+        [
+            ("bead p-c".to_string(), 3900),
+            ("bead p-d".to_string(), 900)
+        ]
+    );
+
+    let unplanned = one(&doc, "unplanned-work");
+    assert_eq!(unplanned["category"], "orchestration");
+    assert_eq!(unplanned["measured_secs"], 2100);
+
+    let remerge = one(&doc, "remerge");
+    assert_eq!(remerge["category"], "rework");
+    assert_eq!(remerge["count"], 1);
+    assert_eq!(bead(&doc, "p-x")["merge_count"], 2);
+    // Its first merge is when it became available, not its second.
+    assert_eq!(bead(&doc, "p-x")["merged"], "2026-12-08T11:35:00Z");
+
+    let shared = one(&doc, "shared-identity");
+    assert_eq!(shared["agent"], "orch");
+
+    // A refusal of a lease the agent itself held is one finding, not also a
+    // wait on somebody that never ended.
+    assert_eq!(one(&doc, "self-refusal")["agent"], "orch");
+    assert!(findings(&doc, "abandoned-wait").is_empty());
+    assert!(findings(&doc, "started-before-dependency").is_empty());
+
+    let unknowable: Vec<&str> = doc["unknowable"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u.as_str().unwrap())
+        .collect();
+    assert!(unknowable
+        .iter()
+        .any(|u| u.contains("outside .pact/plan.json")));
+}
+
+#[test]
+fn without_a_plan_the_ledger_still_yields_beads_and_says_where_they_came_from() {
+    let f = planned();
+    std::fs::remove_file(f.repo().join(".pact/plan.json")).unwrap();
+    let doc = friction(&f, &["--since", "100000h"]);
+    assert_eq!(doc["sources"]["plan"], "absent");
+    assert_eq!(doc["plan"]["source"], "ledger");
+    assert!(doc["plan"]["unplanned"].as_array().unwrap().is_empty());
+    assert!(findings(&doc, "unplanned-work").is_empty());
+    // Handoff threads alone still give p-d a dependency to be late for.
+    assert_eq!(bead(&doc, "p-d")["deps"], serde_json::json!(["p-g"]));
+
+    std::fs::write(f.repo().join(".pact/plan.json"), "{not json").unwrap();
+    let doc = friction(&f, &["--since", "100000h"]);
+    assert!(doc["sources"]["plan"]
+        .as_str()
+        .unwrap()
+        .starts_with("unreadable"));
+}

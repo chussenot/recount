@@ -1,0 +1,6 @@
+{"id":"pact-msg-0000","at":"2026-12-08T08:21:00Z","from":"p-a","to":[],"subject":"handoff from p-a (high confidence)","body":"Inherited from p-a, closed by p-a.","thread":"bead:p-b","kind":"handoff","handoff_from":"p-a"}
+{"id":"pact-msg-0001","at":"2026-12-08T08:21:00Z","from":"p-a","to":[],"subject":"handoff from p-a (high confidence)","body":"Inherited from p-a, closed by p-a.","thread":"bead:p-c","kind":"handoff","handoff_from":"p-a"}
+{"id":"pact-msg-0002","at":"2026-12-08T09:10:00Z","from":"p-b","to":[],"subject":"handoff from p-b (high confidence)","body":"Inherited from p-b, closed by p-b.","thread":"bead:p-g","kind":"handoff","handoff_from":"p-b"}
+{"id":"pact-msg-0003","at":"2026-12-08T09:50:00Z","from":"p-c","to":[],"subject":"handoff from p-c (high confidence)","body":"Inherited from p-c, closed by p-c.","thread":"bead:p-g","kind":"handoff","handoff_from":"p-c"}
+{"id":"pact-msg-0004","at":"2026-12-08T10:46:00Z","from":"p-g","to":[],"subject":"handoff from p-g (high confidence)","body":"Inherited from p-g, closed by p-g.","thread":"bead:p-d","kind":"handoff","handoff_from":"p-g"}
+{"id":"pact-msg-0005","at":"2026-12-08T10:46:00Z","from":"p-g","to":[],"subject":"handoff from p-g (high confidence)","body":"Inherited from p-g, closed by p-g.","thread":"bead:p-x","kind":"handoff","handoff_from":"p-g"}

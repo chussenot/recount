@@ -100,22 +100,29 @@ Any. There is no pact crate and no shared schema: recount reads
 `.pact/events.jsonl` as JSON lines, takes the ten fields the join uses (`at`,
 `agent`, `path`, `invoked_from`, `detail`, and the attribution chain pact 0.11.0
 began stamping: `harness`, `model`, `harness_session`, `harness_subagent`,
-`branch`) plus three more `friction` uses (`kind`, `holder`, `ttl_secs`), and
-ignores every other field. `friction` also reads `.pact/messages.jsonl` (`id`,
-`at`, `from`, `to`, `subject`, `kind`, `about`, `in_reply_to`) and, where they
-exist, the read receipts in `.pact/read/<agent>.json`. A field pact adds later is ignored until
+`branch`) plus five more `friction` uses (`kind`, `holder`, `ttl_secs`, `bead`,
+`worktree`), and ignores every other field. A `refused` row without `holder`
+gets it from its note (`held by <agent> …`), because some ledgers, crucible's
+among them, write it nowhere else. `friction` also reads `.pact/messages.jsonl`
+(`id`, `at`, `from`, `to`, `subject`, `kind`, `about`, `in_reply_to`, `thread`,
+`handoff_from`) and, where they exist, the read receipts in
+`.pact/read/<agent>.json` and the wave plan in `.pact/plan.json` (`at`, `edges`,
+`waves`, `gates`). A field pact adds later is ignored until
 recount has a use for it; a field it stops writing degrades the answer it fed,
 never the parse.
 
 Checked 2026-12-09 against pact 0.17.0's own ledger: 971 rows written by pact
 0.7.4 through 0.17.0, 0 unparseable. Of the fields pact added after 0.11.0,
-`worktree`, `bead`, `holder_*`, `content_hash` and `head` are read by nothing.
-`bead` is the one that looks like it should be: pact parses the bead id out of
-the lease note when it writes the row, which recount does itself at read time.
-The two agree on 86 of the 96 rows that carry the field; on the other 10 pact
-recorded `follow-ups` from a note reading "study follow-ups: …", which is not a
-bead id, and recount's reading correctly finds none. The mention tiebreaker
-keeps its own reading for that reason.
+`holder_*`, `content_hash` and `head` are read by nothing, and `bead` and
+`worktree` by `friction` only. The join does not use pact's `bead`: pact parses
+the bead id out of the lease note when it writes the row, which recount does
+itself at read time. The two agree on 86 of the 96 rows that carry the field. On
+8 of the other 10, pact recorded `follow-ups`, which is not a bead id, from two
+notes about filing a study's follow-ups ("study follow-ups: …"). On the
+remaining 2 it recorded `pact-ey0` from a setup note that mentions that bead
+only in passing. recount's reading finds none on all 10, and the mention
+tiebreaker keeps its own reading for that reason. `friction` takes pact's field as given, so `follow-ups` shows up
+there as a bead ([friction.md](friction.md#limitations)).
 
 `testify` reads `pact audit --json` by shape, not by check name, so a check pact
 adds later is testified without a change here; a finding that names no agent and

@@ -259,7 +259,12 @@ by hand. Among them: a lease wait measured once and not again from the
 transcript, an expired claim whose dead time is *estimated*, a truncated
 transcript whose last call is *unknown*, and a passing repeated `cargo test`
 that must **not** be flagged. The transcript is generated, not copied: no real
-transcript content is in the fixture.
+transcript content is in the fixture. The plan tests use a second fixture,
+`tests/fixtures3/plan/`. It is a four-wave `.pact/plan.json` run by one
+orchestrator holding leases for its sub-agents, with batched merges, handoff
+messages, one review-created bead the plan never listed, one branch merged
+twice, and one lease refused to the agent that held it, named only in the
+refusal's note.
 
 **`tests/common/mod.rs`** — the shared harness: a throwaway `$HOME` and git
 repo, `{{REPO}}` substituted into fixtures on the way in, and the binary

@@ -23,8 +23,9 @@ which `clap_complete` carries.
 | `src/model.rs` | The shared vocabulary: `Turn`, `SessionMeta`, `TimeWindow`, and the confidence/evidence pair every answer carries |
 | `src/pact_events.rs` | A tolerant reader for `.pact/events.jsonl`. One-way: recount reads pact's ledger, pact never learns recount exists, and `chain_hash` is ignored on purpose |
 | `src/pact_messages.rs` | A tolerant reader for `.pact/messages.jsonl` and the read receipts in `.pact/read/<agent>.json`. A recipient with no receipt file reads as *unknown*, never *unread* |
+| `src/pact_plan.rs` | A tolerant reader for `.pact/plan.json`, the wave plan. Absent and malformed are both an answer, never an error: a plan is context for `friction`, not a precondition |
 | `src/activity.rs` | A second, narrower reader of Claude Code transcripts: tool calls paired with their results, compactions, permission decisions, line timestamps. Used by `friction` only; the connector is unchanged ([format-notes.md](format-notes.md#94-read-by-the-activity-reader-not-by-the-connector)) |
-| `src/friction/` | The friction analysis: runs, concurrency and the critical path (`mod.rs`), ledger and message detectors (`ledger.rs`), transcript detectors (`transcript.rs`). See [friction.md](friction.md) |
+| `src/friction/` | The friction analysis: runs, concurrency and the critical path (`mod.rs`), ledger and message detectors (`ledger.rs`), transcript detectors (`transcript.rs`), beads, waves and orchestration findings (`plan.rs`). See [friction.md](friction.md) |
 | `src/worktree.rs` | `--repo` → its worktrees → their encoded session directories, and the reverse: a session's `cwd` → which worktree it was |
 | `src/connector/` | The connector seam (`mod.rs`) and its two implementations, `claude_code.rs` and `generic_jsonl.rs` — see [connectors.md](connectors.md) |
 | `src/prune.rs` | The one-sided mtime prune: which files a query provably need not open — see [performance.md](performance.md) |
@@ -80,15 +81,17 @@ surviving transcript. `doctor` runs steps 3 and 4 and reports on them instead of
 joining.
 
 `friction` runs steps 3 and 4 like `sessions`, and attaches a fleet identity to
-each transcript the same way. It then reads the whole ledger, the message store
-and the receipts, and splits the ledger into runs at `--gap`. The detectors in
-`friction::ledger` and `friction::transcript` run next; each returns findings
-with their evidence. `friction::corroborate` folds a wait seen from both the
-ledger and a transcript into one finding, and links a wait to the dead claim
-that caused it. Filters and ranking come last, so `--agent` and `--category`
-never change what was detected, only what is printed. Nothing is joined per
-event: the attribution is per transcript, and every finding says which tier it
-rests on.
+each transcript the same way. It then reads the whole ledger, the message store,
+the receipts and the plan, and splits the ledger into runs at `--gap`. The
+detectors in `friction::ledger`, `friction::transcript` and `friction::plan` run
+next; each returns findings with their evidence, and `friction::plan` also
+returns the per-bead and per-wave tables. `friction::corroborate` folds a wait
+seen from both the ledger and a transcript into one finding, and links a wait to
+the dead claim that caused it. Filters and ranking come last, so `--agent` and
+`--category` never change what was detected, only which findings are printed;
+the bead and wave tables describe the fleet and are printed whole. Nothing is
+joined per event: the attribution is per transcript, and every finding says
+which tier it rests on.
 
 ## Departures from the spec
 

@@ -370,10 +370,10 @@ recount friction --repo <PATH> [--since <WHEN>] [--until <WHEN>] [--agent <NAME>
 ```
 
 Where a pact execution lost time: waits, coordination overhead, tool failures,
-rework and context re-reads, each finding with its evidence, a confidence and a
-time account that keeps measured, estimated and unknown apart. Reads the ledger,
-`.pact/messages.jsonl`, the read receipts in `.pact/read/` where they exist, and
-every transcript attributed to the repo exactly as [`sessions`](#recount-sessions)
+rework, context re-reads and orchestration, each finding with its evidence, a
+confidence and a time account that keeps measured, estimated and unknown apart.
+Reads the ledger, `.pact/messages.jsonl`, the read receipts in `.pact/read/` and
+`.pact/plan.json` where they exist, and every transcript attributed to the repo exactly as [`sessions`](#recount-sessions)
 attributes it. [friction.md](friction.md) explains every detector, what each
 input's absence costs, and what was found on real fleets.
 
@@ -384,19 +384,25 @@ input's absence costs, and what was found on real fleets.
   per-agent table. The analysis itself is unfiltered: a wait is still measured
   from both agents' rows.
 - `--category <CATEGORY>`, repeatable: `waiting`, `coordination`, `tool`,
-  `rework`, `context`.
-- `--gap <DURATION>`, default `2h`: the ledger silence that splits two runs, and
-  the silence that ends an active stretch of a transcript. A committed ledger
-  holds months of runs; wall-clock time only means something inside one.
+  `rework`, `context`, `orchestration`.
+- `--gap <DURATION>`, default `2h`: the ledger silence that splits two runs, the
+  silence that ends an active stretch of a transcript, and the fleet-wide pause
+  left out of a bead's dispatch delay. A committed ledger holds months of runs;
+  wall-clock time only means something inside one.
 - `--timeline` adds each run's chronology: agents' first and last rows and every
   finding, in time order.
 
-The digest has seven sections: `FLEET EXECUTION` (per run: wall-clock, agents,
-observed agent-time, peak concurrency, completion order, critical path),
-`FRICTION SUMMARY` (per category: findings, occurrences, measured, estimated,
+The digest has up to eight sections: `FLEET EXECUTION` (per run: wall-clock,
+agents, observed agent-time, peak concurrency, completion order, critical path),
+`WAVES AND BEADS` (only when a row names a bead or a plan was read: per wave
+start, span, gap and gates; the longest lease windows; how close times were dated;
+dispatch delay and merge lag; the bead critical path; never filtered by
+`--agent` or `--category`), `FRICTION SUMMARY` (per category: findings, occurrences, measured, estimated,
 and how many are of unknown duration), `TOP FINDINGS` (the ten strongest, with
 evidence lines), `PER AGENT`, `RECOMMENDATIONS FOR PACT AND THE FLEET`, the
-optional `TIMELINE`, and `NOT MEASURABLE FROM THESE INPUTS`.
+optional `TIMELINE`, and `NOT MEASURABLE FROM THESE INPUTS`. When
+`.pact/plan.json` was read, that last list's line on task dependencies becomes
+the narrower one: dependencies outside the plan and the handoff threads.
 
 Confidence is one of `CONFIRMED`, `STRONG INDICATION`, `POSSIBLE`, `UNKNOWN`.
 There is no aggregate score. Always exits 0 when the analysis ran; see
@@ -610,6 +616,7 @@ non-empty.
                "event_parse_failures": 0,
                "messages_path": "…", "messages_present": true, "messages_in_window": 369,
                "read_receipts": false,           // false: every read status is unknown
+               "plan": "present" | "absent" | "unreadable: <reason>",
                "transcripts": 0, "transcripts_keyed": 0,
                "transcripts_inferred": 0, "transcripts_unattributed": 0 },
   "runs": [ { "index": 1, "start": …, "end": …, "wall_secs": 4032, "events": 412,
@@ -620,6 +627,31 @@ non-empty.
               "critical_path": { "status": "estimated" | "unavailable",
                                  "chain": [ "<last finisher>", "<holder it waited on>", … ],
                                  "note": "…" } } ],
+  "plan": {                                      // null: no row names a bead and no plan was read
+      "source": "plan.json" | "ledger",          // ledger: no readable plan, beads from rows alone
+      "plan_at": <rfc3339|null>,
+      "beads": [ { "bead": "p-b", "wave": <n|null>, "gate": false, "planned": true,
+                   "deps": [ "p-a" ],            // plan edges plus handoff threads
+                   "agents": [ … ], "models": [ … ], "worktrees": [ … ], "rows": 4,
+                   "start": <rfc3339|null>, "last_release": <rfc3339|null>,
+                   "closed": <rfc3339|null>,
+                   "closed_from": "handoff" | "last-release" | null,
+                   "merged": <rfc3339|null>,     // the first merge
+                   "available": <rfc3339|null>,  // merged, else closed
+                   "span_secs": <n|null>,        // start → closed: the lease window
+                   "ready": <rfc3339|null>,      // null if a dependency never appears
+                   "dispatch_secs": <n|null>,    // start − ready − paused; negative: started early
+                   "paused_secs": <n|null>,      // fleet-wide silence ≥ --gap in between
+                   "merge_lag_secs": <n|null>,   // first merge − last release
+                   "merge_count": 1 } ],         // > 1: see `remerge`
+      "waves": [ { "wave": 2, "planned": 2, "seen": 2, "gates": [ … ],
+                   "start": <rfc3339|null>, "end": <rfc3339|null>, "span_secs": <n|null>,
+                   "gap_after_secs": <n|null> } ],  // negative: the waves overlapped
+      "unplanned": [ "p-x" ],                    // empty without a plan
+      "merges": 6,
+      "critical_path": [ { "bead": "p-d", "start": <rfc3339|null>,
+                           "available": <rfc3339|null> }, … ],  // last available first
+      "critical_path_note": "estimated: …" },
   "agents": [ { "agent": "…", "events": 31, "first": …, "last": …,
                 "span_secs": 3720, "lease_held_secs": 1800, "lease_blocked_secs": 960,
                 "refusals": 3, "mail_sent": 1, "mail_received": 2, "notices_received": 40,
@@ -632,12 +664,14 @@ non-empty.
                  "measured_secs": 5820, "estimated_secs": 0,
                  "duration_unknown": 6 } ],       // NOT counted as zero above
   "findings": [ {
-      "category": "waiting" | "coordination" | "tool" | "rework" | "context",
+      "category": "waiting" | "coordination" | "tool" | "rework" | "context"
+                | "orchestration",
       "kind": "lease-wait",                     // the detector; friction.md lists them
       "agent": <name|null>,                     // null for a fleet-level finding
       "counterpart": <name|null>,               // the holder, the sender, the displaced
       "paths": [ "src/api.rs" ],
-      "attribution": "ledger" | "keyed" | "inferred 0.70" | "unattributed" | "fleet",
+      "attribution": "ledger" | "keyed" | "inferred 0.70" | "unattributed" | "fleet"
+                   | "bead <id>" | "plan",
       "start": <rfc3339>, "end": <rfc3339|null>,
       "measured_secs": <n|null>,                // both ends recorded
       "estimated_secs": <n|null>,               // one end inferred; the summary says which
@@ -646,7 +680,7 @@ non-empty.
       "summary": "…", "why": "…", "improvement": "…",
       "cause": "pact_mechanism" | "agent_behavior" | "runtime" | "decomposition"
              | "environment" | "unattributed",
-      "evidence": [ { "source": "ledger" | "messages" | "receipts" | "transcript",
+      "evidence": [ { "source": "ledger" | "messages" | "receipts" | "transcript" | "plan",
                       "file": <path, transcript only>, "line": <n>,
                       "detail": "…" } ] } ],
   "recommendations": [ { "kind": "notice-after-exit", "category": "coordination",

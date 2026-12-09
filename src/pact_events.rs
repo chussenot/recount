@@ -111,6 +111,14 @@ pub struct Event {
     /// The TTL in seconds of the lease an `acquired`/`renewed` row is about.
     /// `None` on rows written before pact recorded it.
     pub ttl_secs: Option<u64>,
+    /// The bead pact parsed out of the lease note when it wrote the row
+    /// (pact 0.12+). `friction` keys plan, wave and handoff analysis on it;
+    /// the join keeps its own reading of the note (see `docs/install.md`).
+    pub bead: Option<String>,
+    /// The linked worktree the row was written from, as pact named it. Unlike
+    /// `agent`, it still tells two worktrees apart when an orchestrator acts
+    /// for its sub-agents under one identity.
+    pub worktree: Option<String>,
 }
 
 /// A whole ledger, plus what it cost to read.
@@ -232,10 +240,18 @@ struct Row {
     holder: Option<String>,
     #[serde(default)]
     ttl_secs: Option<u64>,
+    #[serde(default)]
+    bead: Option<String>,
+    #[serde(default)]
+    worktree: Option<String>,
 }
 
 fn parse_line(raw: &str, line: usize) -> Result<Event> {
     let row: Row = serde_json::from_str(raw)?;
+    let holder = row.holder.or_else(|| match row.kind.as_deref() {
+        Some("refused") => holder_from_detail(row.detail.as_deref()?),
+        _ => None,
+    });
     Ok(Event {
         line,
         at: parse_ts(&row.at)?,
@@ -249,14 +265,59 @@ fn parse_line(raw: &str, line: usize) -> Result<Event> {
         harness_subagent: row.harness_subagent,
         branch: row.branch,
         kind: row.kind,
-        holder: row.holder,
+        holder,
         ttl_secs: row.ttl_secs,
+        bead: row.bead,
+        worktree: row.worktree,
     })
+}
+
+/// The holder named in a refusal's note, for ledgers whose refused rows carry
+/// no `holder` field. pact writes both `held by <agent> [harness, model] on
+/// branch …` and `lease on <path> is held by <agent> from worktree …`; the
+/// agent is the token after `held by`, up to whitespace, `,` or `[`.
+fn holder_from_detail(detail: &str) -> Option<String> {
+    let (_, rest) = detail.split_once("held by ")?;
+    let name: String = rest
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != ',' && *c != '[')
+        .collect();
+    (!name.is_empty()).then_some(name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_without_a_holder_field_names_it_from_the_note() {
+        assert_eq!(
+            holder_from_detail("held by peer-7 [claude-code, sonnet] on branch wt/x (44m51s left)")
+                .as_deref(),
+            Some("peer-7")
+        );
+        assert_eq!(
+            holder_from_detail("lease on README.md is held by orch from worktree t45, and you are orch in worktree t37").as_deref(),
+            Some("orch")
+        );
+        assert_eq!(holder_from_detail("refused"), None);
+        let e = parse_line(
+            r#"{"at":"2026-12-08T08:00:00Z","agent":"a","kind":"refused","path":"p","detail":"held by b on branch wt/b"}"#,
+            1,
+        )
+        .unwrap();
+        assert_eq!(e.holder.as_deref(), Some("b"));
+        let e = parse_line(
+            r#"{"at":"2026-12-08T08:00:00Z","agent":"a","kind":"refused","path":"p","holder":"c","detail":"held by b"}"#,
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            e.holder.as_deref(),
+            Some("c"),
+            "the field wins over the note"
+        );
+    }
 
     /// This repo's own ledger. It grows while the fleet runs, so every
     /// assertion here is a property, never a count.
