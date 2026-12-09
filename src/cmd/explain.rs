@@ -327,6 +327,11 @@ mod tests {
             harness_session: None,
             harness_subagent: None,
             branch: None,
+            kind: None,
+            holder: None,
+            ttl_secs: None,
+            bead: None,
+            worktree: None,
         };
         assert_eq!(
             bead(&ev(Some("recount-hwk.23: the declared seam — CLI surface"))),

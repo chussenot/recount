@@ -70,6 +70,7 @@ badly.
 | `docs/spec.md` | **the contract, treated as frozen. Do not edit it.** See below. |
 | `docs/install.md` | installing, the mise tasks, shell completions, `--version` |
 | `docs/cli.md` | every command, flag, exit code and `--json` shape — the contract |
+| `docs/friction.md` | `recount friction`: the evidence inventory, the time model (measured / estimated / unknown), the detectors, real findings, recommendations and instrumentation proposals for pact |
 | `docs/limitations.md` | where the join is weak or wrong, why, and what a fleet can do about it |
 | `docs/architecture.md` | the module map, how one query flows, departures from the spec, where the design came from |
 | `docs/join.md` | the topological key, the score ladder, evidence, the two refusals, topology A vs B |

@@ -176,6 +176,30 @@ raised as an error: a doctor that exits non-zero gets wrapped in `|| true` by
 every script that calls it, and then its exit code means nothing. The
 machine-readable verdict is `.join_readiness.ready` under --json.")]
     Doctor(DoctorArgs),
+    /// Where a fleet lost time: waits, coordination overhead, tool failures, rework and context re-reads, each with its evidence
+    #[command(long_about = "\
+Analyse a pact execution for friction: where agents waited, what coordination
+cost, which tool calls failed or were retried, what work was repeated, and
+what was re-read after context was lost. Reads the ledger, the message store
+and its read receipts, and every transcript attributed to the repo.
+
+Every finding carries its evidence (ledger lines, message lines, transcript
+lines) and a confidence: CONFIRMED (recorded directly), STRONG INDICATION
+(several signals, one inference), POSSIBLE (a pattern for a human to judge).
+Durations are MEASURED only when both ends were recorded. A gap between
+transcript lines is reported as unattributed, never as idle or as work. There
+is no productivity score.
+
+The ledger is split into runs at --gap of silence, and wall-clock time is
+reported per run: concurrent agents' time is summed separately, never mistaken
+for elapsed time. The critical path is estimated from lease waits, the only
+dependency the ledger records, or reported unavailable.
+
+EXIT CODES
+  0  the analysis ran, whatever it found, including nothing to analyse
+  1  a hard error: --repo is not a git repository
+  2  usage error from the parser")]
+    Friction(FrictionArgs),
     /// Print a shell completion script for recount's commands and flags
     #[command(long_about = "\
 Print a shell completion script for recount's commands and flags, generated
@@ -194,7 +218,33 @@ rather than refused.")]
     Completion(CompletionArgs),
 }
 
-/// The window edges shared by `sessions` and `grep`.
+#[derive(Debug, Args)]
+pub struct FrictionArgs {
+    /// Repository whose ledger, message store and session directories to read
+    #[arg(long, value_name = "PATH")]
+    pub repo: PathBuf,
+
+    #[command(flatten)]
+    pub window: WindowArgs,
+
+    /// Only findings about this agent, and only its row of the per-agent table
+    #[arg(long, value_name = "NAME")]
+    pub agent: Option<String>,
+
+    /// Only findings in this category; repeat for several
+    #[arg(long, value_enum, value_name = "CATEGORY")]
+    pub category: Vec<crate::friction::Category>,
+
+    /// Ledger silence that separates two runs
+    #[arg(long, value_name = "DURATION", default_value = "2h", value_parser = parse_duration)]
+    pub gap: Duration,
+
+    /// Also print each run's chronology: agents, waits, mail, compactions
+    #[arg(long)]
+    pub timeline: bool,
+}
+
+/// The window edges shared by `sessions`, `grep` and `friction`.
 ///
 /// Each takes RFC 3339, or a duration meaning "that long ago" (`--since 2h`).
 #[derive(Debug, Args)]

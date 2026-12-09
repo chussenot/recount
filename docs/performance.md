@@ -104,6 +104,30 @@ bench says so: the key removes the ladder and the unwindowed re-scan, not the
 windowed discovery parse. No run of it is recorded on this page; `mise run
 bench` prints it beside the two above.
 
+### A fourth: `friction` over a tool-heavy fleet
+
+`friction` reads everything in its window: the whole ledger, the message store,
+and every claimed transcript in full, because a tool call's result can be
+anywhere after it. Its ceiling, `FRICTION_CEILING` in `tests/bench.rs`, is 4 s
+on a corpus shaped to be its worst case rather than a typical one:
+
+- **corpus:** 200 transcripts of 500 tool calls each (every call with its
+  result, some of them failing), 130.3 MB, plus a 5,000-row ledger and 1,000
+  messages
+- **build profile:** release
+- **hardware:** a 4-core Intel Xeon @ 2.10GHz cloud container, not the machine
+  above
+- **result, 2026-12-09:** 1,563.5 ms and 1,601.8 ms on two runs, 40% of the
+  ceiling
+
+Memory grows with the number of tool calls in the window, not with transcript
+bytes. Turn text is never kept. A call keeps its name, a key (a collapsed
+command, a path or a pattern), its times and the first line of its result,
+capped at 200 characters. Every claimed transcript's calls are held at once,
+because `concurrent-discovery` and `interleaved-edits` compare agents. The
+100,000 calls above are the measured case; a fleet with ten times that would
+want the window narrowed with `--since`.
+
 ## The same commands on a real corpus
 
 Synthetic corpora are uniform in a way real ones are not, so the bench also runs

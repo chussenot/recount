@@ -1,0 +1,5 @@
+{"id":"m1","at":"2026-08-19T10:19:00Z","from":"api","to":["impl"],"subject":"interface changed: Foo::bar now takes &str","body":"…","thread":"m1","kind":"mail"}
+{"id":"m2","at":"2026-08-19T10:46:00Z","from":"api","to":["late"],"subject":"please re-run your tests against the new Foo","body":"…","thread":"m2","kind":"mail"}
+{"id":"m3","at":"2026-08-19T10:00:30Z","from":"orch","to":["human"],"subject":"starting wave 1","body":"…","thread":"m3","kind":"mail"}
+{"id":"m4","at":"2026-08-19T10:44:30Z","from":"orch","to":["human"],"subject":"done with wave 1","body":"…","thread":"m4","kind":"mail"}
+{"id":"m5","at":"2026-08-19T10:45:02Z","from":"impl","to":["late"],"subject":"src/api.rs changed — released by impl","body":"diff…","thread":"m5","kind":"watch-notice","about":["src/api.rs"]}

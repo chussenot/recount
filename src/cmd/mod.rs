@@ -14,6 +14,7 @@ pub mod at;
 pub mod completion;
 pub mod doctor;
 pub mod explain;
+pub mod friction;
 pub mod grep;
 pub mod sessions;
 pub mod testify;

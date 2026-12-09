@@ -253,6 +253,18 @@ The two numbers point at different actions: `declined` is recount's own
 configuration and is a decision to revisit, `damaged` is a reason to go and look
 at the file.
 
+## A second reader, outside the seam
+
+`recount friction` needs what the connector deliberately drops: which tool call
+a result answers, whether it failed, when a compaction happened. Rather than
+widen `Turn` for every command, `src/activity.rs` reads the same Claude Code
+files a second time for those fields only, through the connector's own
+`read_capped`, so the line cap and the tolerance contract are the same.
+It is not a connector: it discovers nothing and claims nothing. `friction` hands
+it the files `claude_code` already claimed, and a `generic_jsonl` session
+contributes no tool activity. The fields it reads are in
+[format-notes.md](format-notes.md#94-read-by-the-activity-reader-not-by-the-connector).
+
 ## Is `generic_jsonl` reachable through `--repo`?
 
 Yes, but only for what `claude_code` declines, and never for a real Claude Code

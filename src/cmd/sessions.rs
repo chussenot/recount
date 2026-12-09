@@ -259,7 +259,7 @@ pub struct Report {
 /// `dirs` and `worktrees` are arguments rather than rediscovered here so the
 /// resolution happens once, in [`run`], before anything opens a file — and so
 /// this is testable without a `$HOME`.
-fn collect(
+pub(crate) fn collect(
     connectors: &[Box<dyn Connector>],
     repo: &Path,
     worktrees: &[Worktree],

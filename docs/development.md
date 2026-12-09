@@ -250,14 +250,30 @@ both tiers happened to pick the same file would let that property rot
 unnoticed. Refusals are asserted by reason, never by exit code. The canned
 `pact audit` documents `testify` reads live there too.
 
+**`tests/friction.rs`** — `recount friction` against the real binary and the
+fleet run in `tests/fixtures3/friction/`: a five-agent ledger with two runs and
+one damaged line, a message store, two read receipts, one keyed transcript and
+one unattributed one. Every case the friction model claims to handle is a
+line of that fixture, and every number the tests assert is computable from it
+by hand. Among them: a lease wait measured once and not again from the
+transcript, an expired claim whose dead time is *estimated*, a truncated
+transcript whose last call is *unknown*, and a passing repeated `cargo test`
+that must **not** be flagged. The transcript is generated, not copied: no real
+transcript content is in the fixture. The plan tests use a second fixture,
+`tests/fixtures3/plan/`. It is a four-wave `.pact/plan.json` run by one
+orchestrator holding leases for its sub-agents, with batched merges, handoff
+messages, one review-created bead the plan never listed, one branch merged
+twice, and one lease refused to the agent that held it, named only in the
+refusal's note.
+
 **`tests/common/mod.rs`** — the shared harness: a throwaway `$HOME` and git
 repo, `{{REPO}}` substituted into fixtures on the way in, and the binary
 spawned with `HOME` set on the child, never on the test process, because the
 harness runs tests on many threads and `set_var` would leak between them.
 
-**`tests/bench.rs`** — three tests, all `#[ignore]`d: the spec's two ceilings
-(one test), the keyed tier against the topological scan, and a reference run
-over the real `~/.claude` corpus. Release only. See
+**`tests/bench.rs`** — four tests, all `#[ignore]`d: the spec's two ceilings
+(one test), the keyed tier against the topological scan, `friction` on a
+tool-heavy corpus, and a reference run over the real `~/.claude` corpus. Release only. See
 [performance.md](performance.md).
 
 ## The two agents

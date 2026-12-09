@@ -1,0 +1,904 @@
+//! Friction read from pact's own records: the lease ledger, the message store
+//! and, where a repository commits them, the read receipts.
+//!
+//! These are the strongest findings the report has, because pact wrote both
+//! ends of every interval: a refusal and the acquisition that ended it, a send
+//! and the receipt that recorded its read. What the ledger cannot say is what an
+//! agent did in between — so a lease wait is a blocked interval, never "idle".
+//!
+//! `pact audit` already checks several of these patterns from a ledger alone
+//! (`retry-storm`, `stale-holds`, `silent-contention`). This module measures the
+//! same mechanics as durations and joins them to the rest of the report; it
+//! does not replace the audit, and the report says where a check of pact's goes
+//! further.
+
+use std::collections::{BTreeMap, HashMap};
+
+use chrono::{DateTime, Utc};
+
+use super::{Category, Cause, Confidence, Evidence, Finding, EVIDENCE_CAP};
+use crate::pact_events::Event;
+use crate::pact_messages::{Message, ReadStatus, Receipts};
+
+/// A refusal by pact that was later lifted: the waiter was refused `path`
+/// at `start` and acquired it at `end`.
+#[derive(Debug, Clone)]
+pub struct Wait {
+    pub waiter: String,
+    pub holder: Option<String>,
+    pub path: String,
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub refusals: usize,
+}
+
+impl Wait {
+    pub fn secs(&self) -> i64 {
+        (self.end - self.start).num_seconds()
+    }
+}
+
+/// How many refusals in one wait make polling rather than waiting.
+const STORM: usize = 3;
+/// A read slower than this is reported. Below it, a message reached a working
+/// agent at about the speed an agent checks its inbox.
+const SLOW_READ_SECS: i64 = 10 * 60;
+
+fn kind(e: &Event) -> &str {
+    e.kind.as_deref().unwrap_or("")
+}
+
+/// Lease waits, retry storms and waits never resolved, from `refused` rows.
+pub fn waits(events: &[&Event]) -> (Vec<Wait>, Vec<Finding>) {
+    let mut sorted: Vec<&Event> = events.to_vec();
+    sorted.sort_by_key(|e| (e.at, e.line));
+    // (waiter, path) → the refusals so far.
+    let mut pending: BTreeMap<(String, String), Vec<&Event>> = BTreeMap::new();
+    let mut waits = Vec::new();
+    let mut findings = Vec::new();
+    for e in &sorted {
+        let Some(path) = e.path.clone() else { continue };
+        let key = (e.agent.clone(), path.clone());
+        match kind(e) {
+            "refused" => pending.entry(key).or_default().push(e),
+            "acquired" | "stolen" => {
+                let Some(refusals) = pending.remove(&key) else {
+                    continue;
+                };
+                let first = refusals[0];
+                let w = Wait {
+                    waiter: e.agent.clone(),
+                    holder: first.holder.clone(),
+                    path: path.clone(),
+                    start: first.at,
+                    end: e.at,
+                    refusals: refusals.len(),
+                };
+                // Waiting on a lease it held itself, from another worktree:
+                // `self-refusal` (friction::plan) is the finding, not a wait
+                // on a peer that "needed this path at once".
+                if w.holder.as_deref() != Some(w.waiter.as_str()) {
+                    findings.push(wait_finding(&w, &refusals, e));
+                }
+                if refusals.len() >= STORM {
+                    findings.push(storm_finding(&w, &refusals));
+                }
+                waits.push(w);
+            }
+            _ => {}
+        }
+    }
+    for ((waiter, path), refusals) in pending {
+        let first = refusals[0];
+        // Refused a path it held itself, from another worktree: that is
+        // `self-refusal` (friction::plan), not a wait on anybody.
+        if first.holder.as_deref() == Some(waiter.as_str()) {
+            continue;
+        }
+        let last = refusals[refusals.len() - 1];
+        let mut evidence: Vec<Evidence> = refusals
+            .iter()
+            .take(EVIDENCE_CAP)
+            .map(|r| Evidence::ledger(r, format!("refused {path}{}", held_by(r))))
+            .collect();
+        evidence.dedup();
+        findings.push(Finding {
+            category: Category::Waiting,
+            kind: "abandoned-wait",
+            agent: Some(waiter.clone()),
+            attribution: "ledger".into(),
+            counterpart: first.holder.clone(),
+            paths: vec![path.clone()],
+            start: first.at,
+            end: Some(last.at),
+            measured_secs: None,
+            estimated_secs: None,
+            count: refusals.len(),
+            confidence: Confidence::Possible,
+            summary: format!(
+                "{waiter} was refused {path} {} time(s){} and never acquired it in the window",
+                refusals.len(),
+                held_by(first)
+            ),
+            why: "the work that needed the path was either done without it, moved elsewhere, or \
+                  abandoned; the ledger cannot say which"
+                .into(),
+            improvement: "read the agent's transcript around the last refusal; if the work was \
+                          dropped, the task needed this path and was planned in parallel with \
+                          its holder"
+                .into(),
+            cause: Cause::Unattributed,
+            evidence,
+        });
+    }
+    (waits, findings)
+}
+
+fn held_by(e: &Event) -> String {
+    e.holder
+        .as_deref()
+        .map_or(String::new(), |h| format!(" while {h} held it"))
+}
+
+fn wait_finding(w: &Wait, refusals: &[&Event], acquired: &Event) -> Finding {
+    let mut evidence: Vec<Evidence> = refusals
+        .iter()
+        .take(EVIDENCE_CAP - 1)
+        .map(|r| Evidence::ledger(r, format!("refused {}{}", w.path, held_by(r))))
+        .collect();
+    evidence.push(Evidence::ledger(
+        acquired,
+        format!("{} {}", kind(acquired), w.path),
+    ));
+    Finding {
+        category: Category::Waiting,
+        kind: "lease-wait",
+        agent: Some(w.waiter.clone()),
+        attribution: "ledger".into(),
+        counterpart: w.holder.clone(),
+        paths: vec![w.path.clone()],
+        start: w.start,
+        end: Some(w.end),
+        measured_secs: Some(w.secs()),
+        estimated_secs: None,
+        count: 1,
+        confidence: Confidence::Confirmed,
+        summary: format!(
+            "{} could not take {} for {} (refused {}×{}), then {} it",
+            w.waiter,
+            w.path,
+            super::human(w.secs()),
+            w.refusals,
+            w.holder
+                .as_deref()
+                .map_or(String::new(), |h| format!(", held by {h}")),
+            if kind(acquired) == "stolen" {
+                "stole"
+            } else {
+                "acquired"
+            }
+        ),
+        why: "both ends are ledger rows, so the blocked interval is measured; whether the agent \
+              did other work meanwhile is not recorded, so this is time the path was unavailable \
+              to it, not time it sat idle"
+            .into(),
+        improvement: "two agents needed this path at once: sequence that work in different waves, \
+                      or split the file; when a wait is unavoidable, `pact lease acquire --wait` \
+                      blocks in one call instead of repeated refusals"
+            .into(),
+        cause: Cause::Decomposition,
+        evidence,
+    }
+}
+
+fn storm_finding(w: &Wait, refusals: &[&Event]) -> Finding {
+    Finding {
+        category: Category::Coordination,
+        kind: "retry-storm",
+        agent: Some(w.waiter.clone()),
+        attribution: "ledger".into(),
+        counterpart: w.holder.clone(),
+        paths: vec![w.path.clone()],
+        start: w.start,
+        end: Some(w.end),
+        measured_secs: None,
+        estimated_secs: None,
+        count: w.refusals,
+        confidence: Confidence::Confirmed,
+        summary: format!(
+            "{} asked for {} {} times in {} before getting it",
+            w.waiter,
+            w.path,
+            w.refusals,
+            super::human(w.secs())
+        ),
+        why: "each refusal is a turn spent asking; repeated asks against a live holder are \
+              polling (`pact audit --check retry-storm` counts the same rows)"
+            .into(),
+        improvement: "pact's protocol already says to wait inside `pact lease acquire --wait`; a \
+                      storm means the agent did not — make the refusal message lead with the \
+                      exact `--wait` command for that path"
+            .into(),
+        cause: Cause::AgentBehavior,
+        evidence: refusals
+            .iter()
+            .take(EVIDENCE_CAP)
+            .map(|r| Evidence::ledger(r, format!("refused {}", w.path)))
+            .collect(),
+    }
+}
+
+/// Per-agent lease-held seconds, plus expired and displaced holds as findings.
+pub fn holds(events: &[&Event]) -> (BTreeMap<String, i64>, Vec<Finding>) {
+    let mut sorted: Vec<&Event> = events.to_vec();
+    sorted.sort_by_key(|e| (e.at, e.line));
+    // path → (holder, acquired row)
+    let mut open: HashMap<String, (String, &Event)> = HashMap::new();
+    let mut intervals: BTreeMap<String, Vec<super::Interval>> = BTreeMap::new();
+    let mut findings = Vec::new();
+    // (holder, expiry instant) → (path, its acquire row, the expiry row): one
+    // agent leaving with several claims is one finding, not one per path.
+    // (path, the acquire row, the latest acquire-or-renew row, the expiry row)
+    type Expiry<'a> = (String, Option<&'a Event>, Option<&'a Event>, &'a Event);
+    // path → the latest row that (re)started its TTL clock.
+    let mut last_claim: HashMap<String, &Event> = HashMap::new();
+    let mut expiries: BTreeMap<(String, DateTime<Utc>), Vec<Expiry<'_>>> = BTreeMap::new();
+    // Each agent's latest row that it wrote itself (an expiry is written by the
+    // sweeper on the holder's behalf, so it does not count as activity).
+    let mut last_active: HashMap<&str, Vec<DateTime<Utc>>> = HashMap::new();
+    for e in sorted.iter().filter(|e| kind(e) != "expired") {
+        last_active.entry(e.agent.as_str()).or_default().push(e.at);
+    }
+    let mut close = |open: &mut HashMap<String, (String, &Event)>, path: &str, at| {
+        if let Some((holder, from)) = open.remove(path) {
+            intervals.entry(holder).or_default().push((from.at, at));
+        }
+    };
+    for e in &sorted {
+        let Some(path) = e.path.as_deref() else {
+            continue;
+        };
+        match kind(e) {
+            "acquired" => {
+                close(&mut open, path, e.at);
+                open.insert(path.to_string(), (e.agent.clone(), e));
+                last_claim.insert(path.to_string(), e);
+            }
+            "renewed" => {
+                last_claim.insert(path.to_string(), e);
+            }
+            "released" => close(&mut open, path, e.at),
+            "expired" => {
+                let from = open.get(path).map(|(_, f)| *f);
+                close(&mut open, path, e.at);
+                let claim = last_claim.remove(path);
+                expiries.entry((e.agent.clone(), e.at)).or_default().push((
+                    path.to_string(),
+                    from,
+                    claim,
+                    *e,
+                ));
+            }
+            "stolen" | "force-released" => {
+                let victim = open.get(path).map(|(h, _)| h.clone());
+                close(&mut open, path, e.at);
+                if kind(e) == "stolen" {
+                    open.insert(path.to_string(), (e.agent.clone(), e));
+                }
+                findings.push(Finding {
+                    category: Category::Coordination,
+                    kind: "displaced-hold",
+                    agent: Some(e.agent.clone()),
+                    attribution: "ledger".into(),
+                    counterpart: victim.clone(),
+                    paths: vec![path.to_string()],
+                    start: e.at,
+                    end: None,
+                    measured_secs: None,
+                    estimated_secs: None,
+                    count: 1,
+                    confidence: Confidence::Confirmed,
+                    summary: format!(
+                        "{} {} {path}{}",
+                        e.agent,
+                        if kind(e) == "stolen" {
+                            "stole"
+                        } else {
+                            "force-released"
+                        },
+                        victim
+                            .as_deref()
+                            .map_or(String::new(), |v| format!(" from {v}"))
+                    ),
+                    why: "a live claim was overridden; if its holder was still working, two \
+                          agents now believe they own the path"
+                        .into(),
+                    improvement: "prefer `pact lease sweep --suspect`, which reclaims on pact's \
+                                  evidence that the holder is gone, over a steal"
+                        .into(),
+                    cause: Cause::AgentBehavior,
+                    evidence: vec![Evidence::ledger(
+                        e,
+                        e.detail.clone().unwrap_or_else(|| kind(e).to_string()),
+                    )],
+                });
+            }
+            _ => {}
+        }
+    }
+    // pact sweeps one holder's claims a few milliseconds apart: fold expiries
+    // of the same holder within a minute into one departure.
+    let mut departures: Vec<(String, DateTime<Utc>, Vec<Expiry<'_>>)> = Vec::new();
+    for ((holder, at), claims) in expiries {
+        match departures.last_mut() {
+            Some((h, t, v)) if *h == holder && (at - *t).num_seconds() <= 60 => {
+                *t = at;
+                v.extend(claims);
+            }
+            _ => departures.push((holder, at, claims)),
+        }
+    }
+    for (holder, at, claims) in departures {
+        // An `expired` row is written when someone sweeps, which can be hours
+        // after the TTL ran out; the claim only blocked anyone until the last
+        // acquire-or-renew plus its TTL. Without a recorded TTL, the row's own
+        // time is the only end there is.
+        let claim_end = claims
+            .iter()
+            .map(|(_, _, claim, exp)| {
+                claim
+                    .and_then(|c| {
+                        let ttl = i64::try_from(c.ttl_secs?).ok()?;
+                        Some(c.at + chrono::Duration::seconds(ttl))
+                    })
+                    .map_or(exp.at, |end| end.min(exp.at))
+            })
+            .max()
+            .unwrap_or(at);
+        // Dead time: from the holder's last own row to the claim's end. An
+        // estimate, because that row is a lower bound on when it stopped.
+        let last = last_active
+            .get(holder.as_str())
+            .and_then(|v| v.iter().filter(|t| **t <= claim_end).max().copied());
+        let paths: Vec<&str> = claims.iter().map(|(p, _, _, _)| p.as_str()).collect();
+        let blocked: Vec<&&Event> = sorted
+            .iter()
+            .filter(|r| {
+                kind(r) == "refused"
+                    && r.holder.as_deref() == Some(holder.as_str())
+                    && r.path.as_deref().is_some_and(|p| paths.contains(&p))
+                    && last.is_none_or(|l| r.at >= l)
+                    && r.at <= claim_end
+            })
+            .collect();
+        let mut evidence: Vec<Evidence> = Vec::new();
+        for (p, from, _, exp) in claims.iter().take(EVIDENCE_CAP - 1) {
+            if let Some(f) = from {
+                evidence.push(Evidence::ledger(f, format!("acquired {p}")));
+            }
+            evidence.push(Evidence::ledger(exp, format!("expired {p}")));
+        }
+        for r in blocked.iter().take(2) {
+            evidence.push(Evidence::ledger(
+                r,
+                format!(
+                    "{} refused {} by the dead claim",
+                    r.agent,
+                    r.path.as_deref().unwrap_or("")
+                ),
+            ));
+        }
+        evidence.truncate(EVIDENCE_CAP);
+        findings.push(Finding {
+            category: Category::Coordination,
+            kind: "expired-hold",
+            agent: Some(holder.clone()),
+            attribution: "ledger".into(),
+            counterpart: None,
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+            start: last.unwrap_or(claim_end),
+            end: Some(claim_end),
+            measured_secs: None,
+            estimated_secs: last.map(|l| (claim_end - l).num_seconds().max(0)),
+            count: claims.len(),
+            confidence: Confidence::Confirmed,
+            summary: format!(
+                "{holder}'s lease(s) on {} expired instead of being released{}{}",
+                paths.join(", "),
+                last.map_or(String::new(), |l| format!(
+                    "; the live claim outlived its holder's last own ledger row by {}",
+                    super::human((claim_end - l).num_seconds().max(0))
+                )),
+                if blocked.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; {} refusal(s) of other agents hit the dead claim",
+                        blocked.len()
+                    )
+                }
+            ),
+            why: "the expiry is recorded; until it, the path looked taken to everyone else. The \
+                  dead time is estimated from the holder's last row, a lower bound on when it \
+                  stopped"
+                .into(),
+            improvement: "release before exit (`pact lease release --all`); pact could also \
+                          shorten a holder's remaining TTL once it goes SUSPECT"
+                .into(),
+            cause: Cause::AgentBehavior,
+            evidence,
+        });
+    }
+    let held = intervals
+        .into_iter()
+        .map(|(a, v)| (a, super::union_secs(v)))
+        .collect();
+    (held, findings)
+}
+
+/// Words that open a progress report rather than a request.
+const STATUS_OPENERS: &[&str] = &[
+    "starting",
+    "started",
+    "start:",
+    "done",
+    "finished",
+    "status",
+    "progress",
+    "wip",
+    "heartbeat",
+    "update:",
+    "working on",
+    "still working",
+];
+
+fn is_status(m: &Message) -> bool {
+    let s = m.subject.trim().to_lowercase();
+    // The subject alone decides. Mail to `human` is not a ping by address:
+    // recount's own fleet used it to announce contract changes.
+    !m.is_notice() && STATUS_OPENERS.iter().any(|w| s.starts_with(w))
+}
+
+fn msg_evidence(m: &Message, detail: String) -> Evidence {
+    Evidence {
+        source: "messages",
+        file: None,
+        line: Some(m.line),
+        detail,
+    }
+}
+
+/// Message friction: deliveries to recipients who had stopped acting, unread
+/// and slow-read mail where receipts exist, and status pings.
+///
+/// `last_seen` is each agent's last observed activity anywhere — ledger or an
+/// attributed transcript — over the whole record, not just the window, so a
+/// window edge never manufactures an "exited" recipient.
+pub fn messages(
+    msgs: &[&Message],
+    receipts: &Receipts,
+    last_seen: &BTreeMap<String, DateTime<Utc>>,
+) -> Vec<Finding> {
+    let mut out = Vec::new();
+
+    // Deliveries after the recipient's last activity, grouped: notices by the
+    // path they are about, mail by recipient.
+    let mut gone: BTreeMap<(bool, String), Vec<(&Message, &str)>> = BTreeMap::new();
+    let mut notices_by_path: BTreeMap<String, usize> = BTreeMap::new();
+    for m in msgs {
+        if m.is_notice() {
+            for p in &m.about {
+                *notices_by_path.entry(p.clone()).or_default() += m.to.len();
+            }
+        }
+        for to in &m.to {
+            let Some(last) = last_seen.get(to) else {
+                continue;
+            };
+            if *last < m.at {
+                let group = if m.is_notice() {
+                    m.about.first().cloned().unwrap_or_default()
+                } else {
+                    to.clone()
+                };
+                gone.entry((m.is_notice(), group))
+                    .or_default()
+                    .push((m, to));
+            }
+        }
+    }
+    for ((notice, group), hits) in gone {
+        let unread = hits
+            .iter()
+            .filter(|(m, to)| receipts.status(to, &m.id) == ReadStatus::NotRead)
+            .count();
+        let first = hits[0].0;
+        let last = hits[hits.len() - 1].0;
+        let recipients: std::collections::BTreeSet<&str> = hits.iter().map(|(_, t)| *t).collect();
+        let (summary, why, improvement, cause, agent) = if notice {
+            (
+                format!(
+                    "pact delivered {} watch notice(s) about {group} to {} subscriber(s) after \
+                     their last recorded activity (of {} notice deliveries about it)",
+                    hits.len(),
+                    recipients.len(),
+                    notices_by_path.get(&group).copied().unwrap_or(hits.len())
+                ),
+                "a watch outlives the agent that set it, so every later release of the path \
+                 writes a notice nobody is left to read"
+                    .to_string(),
+                "expire a subscriber's watches when it releases --all or goes SUSPECT, or let a \
+                 watch name a lifetime; notices to a gone subscriber are pure write volume"
+                    .to_string(),
+                Cause::PactMechanism,
+                None,
+            )
+        } else {
+            (
+                format!(
+                    "{} message(s) addressed by name to {group} arrived after its last recorded \
+                     activity",
+                    hits.len()
+                ),
+                "mail to an agent that has finished is a dead letter unless someone else picks \
+                 up its work and reads its inbox"
+                    .to_string(),
+                "address the file, not the name (`pact msg send --to-owner-of <path>`): the \
+                 message then reaches whoever leases the path next"
+                    .to_string(),
+                Cause::AgentBehavior,
+                Some(group.clone()),
+            )
+        };
+        let mut evidence: Vec<Evidence> = hits
+            .iter()
+            .take(EVIDENCE_CAP)
+            .map(|(m, to)| {
+                msg_evidence(
+                    m,
+                    format!(
+                        "{} → {to}: {} (last activity {})",
+                        m.from,
+                        m.subject,
+                        last_seen[*to].format("%Y-%m-%dT%H:%M:%SZ")
+                    ),
+                )
+            })
+            .collect();
+        if unread > 0 {
+            evidence.push(Evidence {
+                source: "receipts",
+                file: None,
+                line: None,
+                detail: format!("{unread} of these are absent from the recipient's read receipt"),
+            });
+        }
+        out.push(Finding {
+            category: Category::Coordination,
+            kind: if notice {
+                "notice-after-exit"
+            } else {
+                "mail-after-exit"
+            },
+            agent,
+            attribution: "ledger".into(),
+            counterpart: None,
+            paths: if notice {
+                vec![group.clone()]
+            } else {
+                Vec::new()
+            },
+            start: first.at,
+            end: Some(last.at),
+            measured_secs: None,
+            estimated_secs: None,
+            count: hits.len(),
+            // The absence of later activity is recorded; that it means "exited"
+            // is the inference. A receipt that lacks the message removes it.
+            confidence: if unread == hits.len() {
+                Confidence::Confirmed
+            } else {
+                Confidence::Strong
+            },
+            summary,
+            why,
+            improvement,
+            cause,
+            evidence,
+        });
+    }
+
+    // Receipts: unread mail and slow reads, only where a receipt file exists.
+    for m in msgs.iter().filter(|m| !m.is_notice()) {
+        for to in &m.to {
+            match receipts.status(to, &m.id) {
+                ReadStatus::Read(at) if (at - m.at).num_seconds() >= SLOW_READ_SECS => {
+                    let secs = (at - m.at).num_seconds();
+                    let blocker = m.subject.to_lowercase().contains("blocker");
+                    out.push(Finding {
+                        category: Category::Waiting,
+                        kind: "slow-read",
+                        agent: Some(to.clone()),
+                        attribution: "ledger".into(),
+                        counterpart: Some(m.from.clone()),
+                        paths: Vec::new(),
+                        start: m.at,
+                        end: Some(at),
+                        measured_secs: Some(secs),
+                        estimated_secs: None,
+                        count: 1,
+                        confidence: Confidence::Confirmed,
+                        summary: format!(
+                            "{to} read {}'s message \"{}\" {} after it was sent",
+                            m.from,
+                            m.subject,
+                            super::human(secs)
+                        ),
+                        why: if blocker {
+                            "a BLOCKER that waits this long is the sender's work waiting too"
+                        } else {
+                            "the send and the receipt are both recorded; whether the sender was \
+                             waiting on the answer is not"
+                        }
+                        .into(),
+                        improvement: "a message that needs an answer should say so in its \
+                                      subject, and pact could surface unread mail in the \
+                                      recipient's next `lease acquire` output, where agents \
+                                      already look"
+                            .into(),
+                        cause: Cause::Unattributed,
+                        evidence: vec![
+                            msg_evidence(m, format!("{} → {to}: {}", m.from, m.subject)),
+                            Evidence {
+                                source: "receipts",
+                                file: None,
+                                line: None,
+                                detail: format!(
+                                    "{to} read it at {}",
+                                    at.format("%Y-%m-%dT%H:%M:%SZ")
+                                ),
+                            },
+                        ],
+                    });
+                }
+                ReadStatus::NotRead if last_seen.get(to).is_none_or(|l| *l >= m.at) => {
+                    // A reply proves the message arrived, receipt or not. Later
+                    // mail from the recipient to the sender suggests it.
+                    let later = msgs.iter().find(|r| {
+                        r.from == *to
+                            && r.at > m.at
+                            && (r.in_reply_to.as_deref() == Some(m.id.as_str())
+                                || r.to.contains(&m.from))
+                    });
+                    if later.is_some_and(|r| r.in_reply_to.as_deref() == Some(m.id.as_str())) {
+                        continue;
+                    }
+                    let mut evidence =
+                        vec![msg_evidence(m, format!("{} → {to}: {}", m.from, m.subject))];
+                    if let Some(r) = later {
+                        evidence.push(msg_evidence(
+                            r,
+                            format!("but {to} wrote to {} afterwards: {}", m.from, r.subject),
+                        ));
+                    }
+                    out.push(Finding {
+                        category: Category::Coordination,
+                        kind: "unread-mail",
+                        agent: Some(to.clone()),
+                        attribution: "ledger".into(),
+                        counterpart: Some(m.from.clone()),
+                        paths: Vec::new(),
+                        start: m.at,
+                        end: None,
+                        measured_secs: None,
+                        estimated_secs: None,
+                        count: 1,
+                        confidence: if later.is_some() {
+                            Confidence::Possible
+                        } else {
+                            Confidence::Confirmed
+                        },
+                        summary: format!(
+                            "{to}'s read receipt does not list {}'s message \"{}\"{}",
+                            m.from,
+                            m.subject,
+                            if later.is_some() {
+                                ", though it wrote to the sender later"
+                            } else {
+                                ""
+                            }
+                        ),
+                        why: "the recipient's receipt exists and does not list it, and no reply \
+                              names it; whatever it asked for was not acknowledged"
+                            .into(),
+                        improvement: "the sender's `pact msg sent` shows this as undelivered; \
+                                      an orchestrator checking it before a barrier would have \
+                                      caught it"
+                            .into(),
+                        cause: Cause::AgentBehavior,
+                        evidence,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Status pings, per sender.
+    let mut pings: BTreeMap<&str, Vec<&Message>> = BTreeMap::new();
+    for m in msgs.iter().filter(|m| is_status(m)) {
+        pings.entry(m.from.as_str()).or_default().push(m);
+    }
+    for (from, ms) in pings {
+        out.push(Finding {
+            category: Category::Coordination,
+            kind: "status-ping",
+            agent: Some(from.to_string()),
+            attribution: "ledger".into(),
+            counterpart: None,
+            paths: Vec::new(),
+            start: ms[0].at,
+            end: Some(ms[ms.len() - 1].at),
+            measured_secs: None,
+            estimated_secs: None,
+            count: ms.len(),
+            confidence: Confidence::Possible,
+            summary: format!(
+                "{from} sent {} message(s) that read as progress reports",
+                ms.len()
+            ),
+            why: "pact's lease note and log already announce what an agent is doing; a status \
+                  message duplicates that record and buries the messages that need an answer — \
+                  but a subject is only a subject, so this is for a human to confirm"
+                .into(),
+            improvement: "keep messages for what needs something back (pact's protocol says \
+                          so); a recurring sender of pings is a prompt to tighten"
+                .into(),
+            cause: Cause::AgentBehavior,
+            evidence: ms
+                .iter()
+                .take(EVIDENCE_CAP)
+                .map(|m| {
+                    msg_evidence(
+                        m,
+                        format!("{} → {}: {}", m.from, m.to.join(", "), m.subject),
+                    )
+                })
+                .collect(),
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::ev;
+    use super::*;
+    use crate::model::parse_ts;
+
+    fn refused(line: usize, at: &str, agent: &str, path: &str, holder: &str) -> Event {
+        Event {
+            holder: Some(holder.into()),
+            ..ev(line, at, agent, "refused", Some(path))
+        }
+    }
+
+    #[test]
+    fn a_refusal_then_an_acquire_is_a_measured_wait_and_three_are_a_storm() {
+        let events = [
+            ev(1, "2026-08-19T07:00:00Z", "b", "acquired", Some("x")),
+            refused(2, "2026-08-19T07:01:00Z", "a", "x", "b"),
+            refused(3, "2026-08-19T07:02:00Z", "a", "x", "b"),
+            refused(4, "2026-08-19T07:03:00Z", "a", "x", "b"),
+            ev(5, "2026-08-19T07:10:00Z", "b", "released", Some("x")),
+            ev(6, "2026-08-19T07:10:05Z", "a", "acquired", Some("x")),
+            refused(7, "2026-08-19T07:20:00Z", "c", "x", "a"),
+        ];
+        let refs: Vec<&Event> = events.iter().collect();
+        let (waits, findings) = waits(&refs);
+        assert_eq!(waits.len(), 1);
+        assert_eq!(waits[0].secs(), 9 * 60 + 5);
+        assert_eq!(waits[0].holder.as_deref(), Some("b"));
+        let kinds: Vec<&str> = findings.iter().map(|f| f.kind).collect();
+        assert_eq!(kinds, ["lease-wait", "retry-storm", "abandoned-wait"]);
+        assert_eq!(findings[0].confidence, Confidence::Confirmed);
+        assert_eq!(findings[0].measured_secs, Some(545));
+        assert_eq!(findings[2].confidence, Confidence::Possible);
+        assert_eq!(findings[2].measured_secs, None, "unknown, not zero");
+    }
+
+    #[test]
+    fn holds_sum_per_agent_and_an_expiry_is_a_finding() {
+        let events = [
+            ev(1, "2026-08-19T07:00:00Z", "a", "acquired", Some("x")),
+            ev(2, "2026-08-19T07:10:00Z", "a", "released", Some("x")),
+            ev(3, "2026-08-19T07:20:00Z", "a", "acquired", Some("y")),
+            ev(4, "2026-08-19T08:05:00Z", "a", "expired", Some("y")),
+        ];
+        let refs: Vec<&Event> = events.iter().collect();
+        let (held, findings) = holds(&refs);
+        assert_eq!(held["a"], 600 + 45 * 60);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].kind, "expired-hold");
+        // Hold length is not the cost; the claim's life after the holder's last
+        // own row is, and it is an estimate.
+        assert_eq!(findings[0].measured_secs, None);
+        assert_eq!(findings[0].estimated_secs, Some(45 * 60));
+    }
+
+    fn msg(line: usize, at: &str, from: &str, to: &str, subject: &str, kind: &str) -> Message {
+        Message {
+            line,
+            id: format!("m{line}"),
+            at: parse_ts(at).unwrap(),
+            from: from.into(),
+            to: vec![to.into()],
+            subject: subject.into(),
+            kind: kind.into(),
+            about: if kind == "watch-notice" {
+                vec!["src/x.rs".into()]
+            } else {
+                Vec::new()
+            },
+            in_reply_to: None,
+            thread: None,
+            handoff_from: None,
+        }
+    }
+
+    #[test]
+    fn deliveries_after_exit_status_pings_and_unknown_receipts() {
+        let t = |s: &str| parse_ts(s).unwrap();
+        let last_seen: BTreeMap<String, DateTime<Utc>> = [
+            ("gone".to_string(), t("2026-08-19T07:00:00Z")),
+            ("busy".to_string(), t("2026-08-19T09:00:00Z")),
+        ]
+        .into();
+        let ms = [
+            msg(
+                1,
+                "2026-08-19T07:30:00Z",
+                "a",
+                "gone",
+                "interface changed",
+                "mail",
+            ),
+            msg(
+                2,
+                "2026-08-19T07:31:00Z",
+                "pact",
+                "gone",
+                "x changed",
+                "watch-notice",
+            ),
+            msg(
+                3,
+                "2026-08-19T07:32:00Z",
+                "a",
+                "busy",
+                "starting on x",
+                "mail",
+            ),
+            msg(
+                4,
+                "2026-08-19T07:33:00Z",
+                "a",
+                "human",
+                "done with y",
+                "mail",
+            ),
+        ];
+        let refs: Vec<&Message> = ms.iter().collect();
+        let f = messages(&refs, &Receipts::default(), &last_seen);
+        let kinds: Vec<&str> = f.iter().map(|f| f.kind).collect();
+        assert_eq!(
+            kinds,
+            ["mail-after-exit", "notice-after-exit", "status-ping"]
+        );
+        // No receipts: "exited" is an inference, never CONFIRMED.
+        assert_eq!(f[0].confidence, Confidence::Strong);
+        assert_eq!(f[1].cause, Cause::PactMechanism);
+        assert_eq!(f[2].count, 2);
+        assert_eq!(f[2].confidence, Confidence::Possible);
+    }
+}

@@ -124,6 +124,12 @@ ledger's worktrees are still alive.
   command accepts a bare directory. See
   [connectors.md](connectors.md#is-generic_jsonl-reachable-through---repo).
 
+- **`friction` is bounded by the same attribution.** Every per-agent
+  transcript figure rests on the join above, and a finding says whether its
+  transcript was keyed, inferred or unattributed. Its own limits, a denial
+  never observed and transcript detectors that read Claude Code only, are in
+  [friction.md](friction.md#limitations).
+
 ## See also
 
 - [join.md](join.md) — the tiers, the ladder, the refusals, and the measurements

@@ -197,7 +197,7 @@ const NAME: &str = "claude_code";
 
 /// §5: 31 real lines exceed 1 MB, 12 exceed 10 MB, and the largest is 16.4 MB.
 /// Above this a line is declined rather than held; see the module doc.
-const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 
 /// §11.2: what `message.model` says on an assistant line the model did not
 /// write — an API error the CLI rendered as a turn (72 of 80 on this machine),
@@ -682,7 +682,7 @@ fn tally<T: PartialEq>(seen: &mut Vec<(T, usize)>, item: T) {
     }
 }
 
-enum Read1 {
+pub(crate) enum Read1 {
     Line,
     Oversized,
     End,
@@ -695,7 +695,7 @@ enum Read1 {
 /// pathology the notes warn about. An I/O error mid-file ends the read with
 /// whatever was already parsed, because "one bad line never fails a file"
 /// makes even less sense as "one bad sector loses the session".
-fn read_capped<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> Read1 {
+pub(crate) fn read_capped<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> Read1 {
     buf.clear();
     buf.shrink_to(LINE_BUFFER_KEEP);
     match reader

@@ -873,9 +873,9 @@ The gaps all run the other way, and two of them are worth an argument.
 | `attachment.*` | §2.3, §7.9: read for `cwd`, then skipped. Its 23 subtypes only sub-classify boilerplate. |
 | `toolUseResult` | §2.3: redundant with the `tool_result` block, shape varies per tool. |
 | `queue-operation.content` | Queued user text with a `timestamp` but **no `cwd`**, so it can never take part in a topological join. (It is also where half the oversized lines live — §5.1.) |
-| `compactMetadata`, `preTokens`, `postTokens` | Compaction telemetry, nobody's testimony. |
+| `compactMetadata`, `preTokens`, `postTokens` | Compaction telemetry, nobody's testimony. The activity reader reads `preTokens` and `trigger` (§9.4). |
 | `aiTitle`, `agentName`, `agentSetting`, `mode`, `permissionMode`, `atis`, `frame-link`, `file-history-*`, `last-prompt` | §2.1: whole kinds skipped. No `cwd`, no `timestamp`, not in the uuid chain. |
-| `thinking.signature`, `tool_use.id`, `tool_result.tool_use_id` | Identifiers for pairing blocks; recount renders turns and never pairs them. |
+| `thinking.signature`, `tool_use.id`, `tool_result.tool_use_id` | Identifiers for pairing blocks; the connector renders turns and never pairs them. The activity reader does pair them (§9.4). |
 | `slug` | §3.4, §8: five samples, meaning unknown. Keying anything on it would be a guess. |
 | `effort`, `version`, `entrypoint`, `userType`, `sessionKind`, `promptId`, `requestId`, `sourceToolAssistantUUID`, and all 23 names pass B added in §2.2 | §8: "read them, store them if free, key nothing on them". Nothing is free here — `SessionMeta` and `Identity` have no field for them and no caller wants one. Adding a field per name would be inventing a schema for a format that changes between point releases. |
 | sidecar `model`, `stoppedByUser` | Observed (§3.4) but absent from the `Sidecar` struct. Serde ignores them, which is the correct outcome; add them the day something reads them. The day did not come with §11: the sidecar's `model` is the spawn-time alias (`opus`), on 70 of 634 sidecars, not the slug that answered — `message.model` is on 100% of assistant lines and is the one to read (§11.1). |
@@ -907,6 +907,33 @@ surfaces none of them and says so in its module doc. **This is a real
 capability gap, not a nothing:** a fleet that used Claude Code's native
 worktrees would be joinable exactly and precisely, and recount would miss it.
 The 417 lines are here whenever that is worth the field on `Identity`.
+
+### 9.4 Read by the activity reader, not by the connector
+
+Added 2026-12-09 with `recount friction`. `src/activity.rs` is a second reader
+of the same files. It shares the connector's line cap and tolerance contract
+(`claude_code::read_capped`), but builds tool calls instead of turns. The
+connector's ledger above is unchanged: nothing here becomes a `Turn`, and
+`sessions`, `at`, `grep` and `explain` read none of it.
+
+| Field | Where | Becomes |
+|---|---|---|
+| `timestamp` | every line that has one | the call, result and compaction times, and the activity stretches |
+| block `.id`, `.name`, `.input` | `tool_use` | a `ToolCall`; `input.file_path`/`notebook_path` is its path, `input.command` (Bash, whitespace collapsed), `pattern` + `path` (Grep, Glob) or `url` (WebFetch) its key |
+| block `.tool_use_id`, `.is_error`, `.content` | `tool_result` | the call's result: when, whether it failed, the first non-empty line of its text |
+| `subtype: compact_boundary` + `compactMetadata.preTokens`, `.trigger` | `system` | a `Compaction` |
+| `permissionDecision.decision` | top level of a `user` line | a `Denial`, when the value is not `accept`, `allow` or `approve` |
+
+`permissionDecision` was not in the pass A or B inventories. Measured on
+2026-12-09 over this machine's `~/.claude/projects`: 755 `user` lines carry it,
+with keys `decision`, `source` and, on most, `reasonType` (80 add `ruleSource`).
+**Every one says `accept`.** What a refusal writes, and whether it writes this
+field at all, has not been observed; `friction`'s `permission-denied` detector
+is pinned by a fixture only.
+
+A `tool_use` with no matching `tool_result` is a call without a result. A
+transcript truncated mid-call ends this way, and `friction` reports it as
+*unknown* rather than guessing a duration.
 
 ---
 
