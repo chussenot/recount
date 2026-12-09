@@ -280,8 +280,10 @@ From those:
 - A **wave** runs from its earliest bead start to its latest bead becoming
   available. The gap to the next wave is negative when they overlapped, and the
   digest prints it as `overlap`.
-- The **bead critical path** starts at the bead that became available last and
-  steps back, each time to the dependency that became available latest. It is
+- The **bead critical path** starts at the last bead with a dependency to
+  become available, and steps back, each time to the dependency that became
+  available latest. A late fix with no recorded dependency, typically one a
+  review created, would otherwise make the path one bead long. It is
   always estimated: a cap on concurrent agents and a dependency nobody wrote
   down are both invisible to it.
 

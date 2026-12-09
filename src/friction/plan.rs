@@ -376,7 +376,7 @@ pub fn analyse(
         unplanned,
         merges,
         critical_path,
-        critical_path_note: "estimated: follows the plan's dependency edges back from the bead that became available last, taking at each step the dependency that became available latest. Dependencies outside the plan, and any limit on how many beads ran at once, are not visible to it.",
+        critical_path_note: "estimated: follows the plan's dependency edges (and handoff threads) back from the last bead with a dependency to become available, taking at each step the dependency that became available latest. Dependencies outside the plan, and any limit on how many beads ran at once, are not visible to it.",
     })
 }
 
@@ -403,11 +403,16 @@ fn paused_between(
 }
 
 fn critical_path(beads: &BTreeMap<String, BeadRow>) -> Vec<PathStep> {
-    let Some(mut cur) = beads
-        .values()
-        .filter(|r| r.available.is_some())
-        .max_by_key(|r| r.available)
-    else {
+    // Start from the last bead to become available among those with any
+    // dependency: a late fix with none (typically created by a review, so
+    // outside the plan) is a path of one, which says nothing.
+    let last = |with_deps: bool| {
+        beads
+            .values()
+            .filter(|r| r.available.is_some() && (!with_deps || !r.deps.is_empty()))
+            .max_by_key(|r| r.available)
+    };
+    let Some(mut cur) = last(true).or_else(|| last(false)) else {
         return Vec::new();
     };
     let mut out = Vec::new();
