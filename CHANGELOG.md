@@ -2,6 +2,131 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## 0.3.0 - 2026-12-09
+
+recount 0.2.0 answered *who did this, and why*. 0.3.0 adds the other question
+a fleet's owner asks afterwards: **where did the time go?** It also stops a
+keyed answer from claiming more than a shared session can prove, and ships as a
+prebuilt binary through mise.
+
+### `recount friction`: where a fleet's time went
+
+`recount friction` reads the pact ledger, the message store, read receipts and,
+where present, Claude Code transcripts. It reports what slowed the fleet down:
+
+- lease waits and retry storms;
+- expired and displaced holds;
+- mail read after its reader had stopped;
+- failed and blindly retried tool calls;
+- work done twice;
+- files re-read after a compaction.
+
+It gives **no score**. Every finding carries:
+
+- the lines it was read from;
+- a confidence: CONFIRMED, STRONG_INDICATION or POSSIBLE;
+- a duration that is *measured*, *estimated* or *unknown*, never zero-filled.
+
+A gap between transcript lines is never classified as waste or as reasoning,
+because nothing on disk says which it was. When the ledger and a transcript see
+the same wait, it is counted once.
+
+### Orchestrated fleets, per bead and per wave
+
+The first real fleets this was pointed at ran under one orchestrator that leased
+on behalf of its sub-agents. That files every hold under one name, so per-agent
+friction cannot tell the work apart. When `.pact/plan.json` exists, friction now
+reads it (edges, waves, gates) alongside each row's `bead` and `worktree` and
+each handoff's `thread`. From those it builds a row per bead and per wave:
+
+- start;
+- close, from the first handoff or else the last release;
+- first merge through the merge mutex;
+- readiness, from plan edges and handoff threads;
+- an estimated critical path.
+
+New findings in category `orchestration`:
+
+- `dispatch-delay`, net of any silence across the whole fleet;
+- `started-before-dependency`;
+- `merge-lag`;
+- `remerge`;
+- `unplanned-work`;
+- `shared-identity`;
+- `self-refusal`.
+
+A refusal of a lease the agent itself held is now a `self-refusal` only, not
+also a wait on a peer. A refusal row with no holder field takes the holder from
+its note.
+
+Checked against two pact 0.17.0 ledgers from one 11-hour, two-repository build
+(2,189 rows):
+
+- 135 of the 251 beads seen were not in the plan;
+- 53 beads waited 10 minutes or more for dispatch or merge;
+- one orchestrator identity wrote rows from 73 worktrees.
+
+None of that was visible per agent.
+
+### Keyed answers on a shared session are leads
+
+pact 0.11.0's `harness_session` keys an event to its transcript. But a sub-agent
+inherits its parent's session id, so a row carrying only a session cannot prove
+that a top-level agent wrote it. When the ledger shows more than one agent
+writing session-only rows under the same session, the keyed answer is now a
+**lead**:
+
+- same file, still keyed;
+- not confident, exit 1;
+- transcript withheld;
+- the evidence names the agents.
+
+recount's own ledger trips this: 36 rows now answer as leads.
+
+`testify` reads a single finding object as one finding rather than as an empty
+audit that exits 0. JSON that cannot hold a finding is a hard error instead of a
+clean audit.
+
+### Installing and building
+
+- **Prebuilt binary through mise.** `mise use -g github:chussenot/recount`
+  installs the static binary with no Rust toolchain ([install.md](docs/install.md)).
+- **Release tooling.**
+  - `cog bump` now sets `Cargo.toml` and `Cargo.lock` itself, through a
+    pre-bump hook.
+  - cocogitto is pinned at 7.0.0.
+  - The release smoke test reads its command list from `docs/cli.md`.
+- **Build cache.** Builds go through the mbx build cache, locally and in cloud
+  sessions.
+
+#### Features
+- (**friction**) read plan.json and diagnose orchestrated fleets per bead - (da16bb3) - Claude, *Claude Opus 5.5*
+- (**friction**) agent execution and friction analytics - (4ee2a00) - Claude, *Claude Opus 5.5*
+#### Bug Fixes
+- (**friction**) start the bead critical path at a bead with a dependency - (557ecf6) - Claude, *Claude Opus 5.5*
+- keyed lead on contested sessions, testify input shapes, release smoke list - (974e1f1) - Claude, *Claude Opus 5.5*
+#### Documentation
+- (**install**) install the prebuilt binary through mise - (667360f) - Claude, *Claude Opus 5.5*
+- point version references at 0.3.0 - (a0b6e08) - Claude, *Claude Opus 5.5*
+- audit, drift, validate and author pass with microsoft/hve-core's documentation skill - (9fee364) - Claude, *Claude Opus 5.5*
+- align join, worked example, install and development with 0.2.0 - (dd0eb8c) - Claude, *Claude Opus 5.5*
+- README keeps only the why; how moves to docs/ and is checked against the code - (3849447) - Claude, *Claude Opus 5.5*
+#### Build system
+- (**deps**) bump the cargo-minor-and-patch group across 1 directory with 3 updates - (b9fa990) - dependabot[bot]
+- (**deps**) bump Swatinem/rust-cache - (6adbd19) - dependabot[bot]
+- (**deps**) bump the cargo-minor-and-patch group across 1 directory with 3 updates - (b0b4906) - dependabot[bot]
+- (**deps**) bump actions/download-artifact from 8.0.1 to 8.0.2 - (5aeb731) - dependabot[bot]
+- (**deps**) bump actions/upload-artifact from 7.0.1 to 7.0.2 - (dcf595e) - dependabot[bot]
+- (**deps**) bump Swatinem/rust-cache - (c46657a) - dependabot[bot]
+- (**deps**) bump actions/attest-build-provenance from 4.1.1 to 4.2.2 - (979ab61) - dependabot[bot]
+- cache Rust compiles with mbx (mr boxington), locally and in cloud sessions - (e3df11e) - Claude, *Claude Opus 5.5*
+#### Miscellaneous Chores
+- (**orchestration**) final checkpoint and audit export for v0.2.0 - (6975d07) - Clement HUSSENOT-DESENONGES
+- (**pact**) checkpoint the lease log after the install docs - (8681429) - Claude, *Claude Opus 5.5*
+- (**release**) make cog bump cut a complete 0.3.0, and record which pact it reads - (cea03cf) - Claude, *Claude Opus 5.5*
+
+- - -
+
 ## 0.2.0 - 2026-08-20
 
 recount now consumes pact 0.11.0's attribution chain, and — having built the
