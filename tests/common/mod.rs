@@ -51,6 +51,9 @@ use tempfile::TempDir;
 /// audit documents. Nothing distinguishes them to the loader.
 const FIXTURES: &str = "fixtures";
 const FIXTURES2: &str = "fixtures2";
+/// `tests/fixtures3/` is `friction`'s: a small fleet run with every friction
+/// pattern its tests name, anonymised from shapes the field-run ledgers show.
+const FIXTURES3: &str = "fixtures3";
 
 /// A temporary `$HOME` beside a temporary git repo.
 pub struct Fixture {
@@ -161,6 +164,25 @@ impl Fixture {
             .join(encode(cwd))
             .join(name);
         self.install(FIXTURES2, fixture, &path);
+        path
+    }
+
+    /// Install [`FIXTURES3`]`/<fixture>` at `<repo>/<name>`, creating parents.
+    pub fn file3(&self, name: &str, fixture: &str) -> PathBuf {
+        let path = self.repo.join(name);
+        self.install(FIXTURES3, fixture, &path);
+        path
+    }
+
+    /// [`Fixture::session2`], from [`FIXTURES3`].
+    pub fn session3(&self, cwd: &Path, name: &str, fixture: &str) -> PathBuf {
+        let path = self
+            .home
+            .join(".claude")
+            .join("projects")
+            .join(encode(cwd))
+            .join(name);
+        self.install(FIXTURES3, fixture, &path);
         path
     }
 

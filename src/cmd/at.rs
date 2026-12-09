@@ -967,6 +967,9 @@ mod tests {
             harness_session: Some("cd7c75eb-c39f-4be4-92ae-29efda5d7d69".to_string()),
             harness_subagent: subagent.map(str::to_string),
             branch: Some("wt/atchain".to_string()),
+            kind: None,
+            holder: None,
+            ttl_secs: None,
         }
     }
 

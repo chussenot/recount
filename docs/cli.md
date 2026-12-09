@@ -33,6 +33,10 @@ doctor that exits non-zero gets wrapped in `|| true` by every script that calls
 it, and then its exit code means nothing. The machine-readable verdict is
 `.join_readiness.ready`.
 
+`friction` exits 0 whenever the analysis ran, whatever it found — friction is a
+report, not a verdict, and a fleet with no findings is an answer. It exits 1
+only on a hard error (`--repo` is not a git repository).
+
 ## The `--json` contract
 
 `--json` is a global flag; it is accepted before or after the subcommand.
@@ -358,6 +362,46 @@ not a broken one. See [connectors.md](connectors.md).
 
 Always exits 0. See [Exit codes](#exit-codes).
 
+### `recount friction`
+
+```text
+recount friction --repo <PATH> [--since <WHEN>] [--until <WHEN>] [--agent <NAME>]
+                 [--category <CATEGORY>]... [--gap <DURATION>] [--timeline] [--json]
+```
+
+Where a pact execution lost time: waits, coordination overhead, tool failures,
+rework and context re-reads, each finding with its evidence, a confidence and a
+time account that keeps measured, estimated and unknown apart. Reads the ledger,
+`.pact/messages.jsonl`, the read receipts in `.pact/read/` where they exist, and
+every transcript attributed to the repo exactly as [`sessions`](#recount-sessions)
+attributes it. [friction.md](friction.md) explains every detector, what each
+input's absence costs, and what was found on real fleets.
+
+- `--since` / `--until` bound the ledger rows, messages and tool calls analysed.
+  An agent's last activity is still taken from the whole record, so a window
+  edge never manufactures an agent that "exited".
+- `--agent <NAME>` reports only findings about that agent and only its row of the
+  per-agent table. The analysis itself is unfiltered: a wait is still measured
+  from both agents' rows.
+- `--category <CATEGORY>`, repeatable: `waiting`, `coordination`, `tool`,
+  `rework`, `context`.
+- `--gap <DURATION>`, default `2h`: the ledger silence that splits two runs, and
+  the silence that ends an active stretch of a transcript. A committed ledger
+  holds months of runs; wall-clock time only means something inside one.
+- `--timeline` adds each run's chronology: agents' first and last rows and every
+  finding, in time order.
+
+The digest has seven sections: `FLEET EXECUTION` (per run: wall-clock, agents,
+observed agent-time, peak concurrency, completion order, critical path),
+`FRICTION SUMMARY` (per category: findings, occurrences, measured, estimated,
+and how many are of unknown duration), `TOP FINDINGS` (the ten strongest, with
+evidence lines), `PER AGENT`, `RECOMMENDATIONS FOR PACT AND THE FLEET`, the
+optional `TIMELINE`, and `NOT MEASURABLE FROM THESE INPUTS`.
+
+Confidence is one of `CONFIRMED`, `STRONG INDICATION`, `POSSIBLE`, `UNKNOWN`.
+There is no aggregate score. Always exits 0 when the analysis ran; see
+[Exit codes](#exit-codes).
+
 ### `recount completion`
 
 ```text
@@ -555,6 +599,66 @@ non-empty.
   "findings": [ "connector claude_code: 12 lines declined across 6 of 843 sessions — …" ] }
 ```
 
+### `friction`
+
+```jsonc
+{ "command": "friction", "schema": 1,
+  "repo": "/abs/path",
+  "window": { "since": <rfc3339|null>, "until": <rfc3339|null> },
+  "gap_secs": 7200,
+  "sources": { "events_path": "…", "events": 890, "events_in_window": 890,
+               "event_parse_failures": 0,
+               "messages_path": "…", "messages_present": true, "messages_in_window": 369,
+               "read_receipts": false,           // false: every read status is unknown
+               "transcripts": 0, "transcripts_keyed": 0,
+               "transcripts_inferred": 0, "transcripts_unattributed": 0 },
+  "runs": [ { "index": 1, "start": …, "end": …, "wall_secs": 4032, "events": 412,
+              "agents": { "<name>": { "first": …, "last": …, "events": 31 }, … },
+              "agent_span_secs": 26580,          // Σ first→last per agent: bounds, not work
+              "peak_concurrency": 11,
+              "completion_order": [ "<name>", … ],
+              "critical_path": { "status": "estimated" | "unavailable",
+                                 "chain": [ "<last finisher>", "<holder it waited on>", … ],
+                                 "note": "…" } } ],
+  "agents": [ { "agent": "…", "events": 31, "first": …, "last": …,
+                "span_secs": 3720, "lease_held_secs": 1800, "lease_blocked_secs": 960,
+                "refusals": 3, "mail_sent": 1, "mail_received": 2, "notices_received": 40,
+                "transcripts": 1,
+                "tool_secs": 540,                // null without an attributed transcript
+                "waiting_tool_secs": 0, "unattributed_secs": 3100,
+                "tool_calls": 412, "failed_tool_calls": 7, "compactions": 1,
+                "findings": 4 } ],
+  "summary": [ { "category": "waiting", "findings": 19, "occurrences": 19,
+                 "measured_secs": 5820, "estimated_secs": 0,
+                 "duration_unknown": 6 } ],       // NOT counted as zero above
+  "findings": [ {
+      "category": "waiting" | "coordination" | "tool" | "rework" | "context",
+      "kind": "lease-wait",                     // the detector; friction.md lists them
+      "agent": <name|null>,                     // null for a fleet-level finding
+      "counterpart": <name|null>,               // the holder, the sender, the displaced
+      "paths": [ "src/api.rs" ],
+      "attribution": "ledger" | "keyed" | "inferred 0.70" | "unattributed" | "fleet",
+      "start": <rfc3339>, "end": <rfc3339|null>,
+      "measured_secs": <n|null>,                // both ends recorded
+      "estimated_secs": <n|null>,               // one end inferred; the summary says which
+      "count": 3,
+      "confidence": "CONFIRMED" | "STRONG_INDICATION" | "POSSIBLE" | "UNKNOWN",
+      "summary": "…", "why": "…", "improvement": "…",
+      "cause": "pact_mechanism" | "agent_behavior" | "runtime" | "decomposition"
+             | "environment" | "unattributed",
+      "evidence": [ { "source": "ledger" | "messages" | "receipts" | "transcript",
+                      "file": <path, transcript only>, "line": <n>,
+                      "detail": "…" } ] } ],
+  "recommendations": [ { "kind": "notice-after-exit", "category": "coordination",
+                         "cause": "pact_mechanism", "findings": 6, "occurrences": 267,
+                         "agents": [ … ], "suggestion": "…" } ],
+  "unknowable": [ "model reasoning time: …", … ] }
+```
+
+Findings are ordered strongest first: confidence, then the longest measured or
+estimated duration, then the count. Evidence lists are capped at five entries per
+finding; `count` still says how many there were.
+
 ### `completion`
 
 No JSON. See [The `--json` contract](#the---json-contract).
@@ -566,4 +670,5 @@ No JSON. See [The `--json` contract](#the---json-contract).
 - [connectors.md](connectors.md) — what each connector claims and declines
 - [performance.md](performance.md) — the mtime prune and the three ceilings
 - [worked-example.md](worked-example.md) — one real finding, replayed
+- [friction.md](friction.md) — the friction detectors, the time model, and what they found on real fleets
 - [development.md](development.md) — the gates, and why each exists

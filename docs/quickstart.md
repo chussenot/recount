@@ -91,6 +91,7 @@ wrong and how its output shows it.
 |---|---|
 | Looking up a flag, an exit code or a JSON field | [cli.md](cli.md) |
 | Looking at an error or a refusal | [troubleshooting.md](troubleshooting.md) |
+| Asking where a fleet's time went | [friction.md](friction.md) |
 | Surprised by an answer | [join.md](join.md), then [limitations.md](limitations.md) |
 | After a real case, end to end | [worked-example.md](worked-example.md) |
 | After anything else | the [documentation index](README.md) |

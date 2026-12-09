@@ -1,0 +1,18 @@
+{"at":"2026-08-19T10:00:00Z","agent":"orch","kind":"context","pact_version":"0.17.0","context_key":"wave","context_value":"1"}
+{"at":"2026-08-19T10:00:01Z","agent":"api","kind":"acquired","path":"src/api.rs","detail":"bead-1: change the Foo interface","ttl_secs":2700,"pact_version":"0.17.0"}
+{"at":"2026-08-19T10:00:02Z","agent":"docs","kind":"acquired","path":"docs/guide.md","detail":"bead-3: document Foo","ttl_secs":900,"pact_version":"0.17.0"}
+{"at":"2026-08-19T10:00:03Z","agent":"impl","kind":"acquired","path":"src/impl.rs","detail":"bead-2: implement Foo","ttl_secs":2700,"pact_version":"0.17.0","harness":"claude-code","harness_session":"22222222-3333-4444-5555-666666666666","harness_subagent":"aimpl0000000001"}
+{"at":"2026-08-19T10:05:00Z","agent":"impl","kind":"refused","path":"src/api.rs","holder":"api","holder_remaining_secs":2400,"pact_version":"0.17.0","harness":"claude-code","harness_session":"22222222-3333-4444-5555-666666666666","harness_subagent":"aimpl0000000001"}
+{"at":"2026-08-19T10:06:00Z","agent":"impl","kind":"refused","path":"src/api.rs","holder":"api","holder_remaining_secs":2340,"pact_version":"0.17.0","harness":"claude-code","harness_session":"22222222-3333-4444-5555-666666666666","harness_subagent":"aimpl0000000001"}
+{"at":"2026-08-19T10:07:00Z","agent":"impl","kind":"refused","path":"src/api.rs","holder":"api","holder_remaining_secs":2280,"pact_version":"0.17.0","harness":"claude-code","harness_session":"22222222-3333-4444-5555-666666666666","harness_subagent":"aimpl0000000001"}
+{"at":"2026-08-19T10:10:00Z","agent":"late","kind":"refused","path":"docs/guide.md","holder":"docs","holder_remaining_secs":300,"pact_version":"0.17.0"}
+{"at":"2026-08-19T10:20:00Z","agent":"api","kind":"released","path":"src/api.rs","pact_version":"0.17.0"}
+{"at":"2026-08-19T10:21:00Z","agent":"impl","kind":"acquired","path":"src/api.rs","detail":"bead-2: adapt to the new Foo","ttl_secs":2700,"pact_version":"0.17.0","harness":"claude-code","harness_session":"22222222-3333-4444-5555-666666666666","harness_subagent":"aimpl0000000001"}
+{"at":"2026-08-19T10:30:00Z","agent":"late","kind":"acquired","path":"src/late.rs","ttl_secs":2700,"pact_version":"0.17.0"}
+{"at":"2026-08-19T10:40:00Z","agent":"late","kind":"released","path":"src/late.rs","pact_version":"0.17.0"}
+{"at":"2026-08-19T10:44:00Z","agent":"orch","kind":"context","pact_version":"0.17.0","context_key":"wave","context_value":"2"}
+{"at":"2026-08-19T10:45:00Z","agent":"impl","kind":"released","path":"src/api.rs","pact_version":"0.17.0","harness":"claude-code","harness_session":"22222222-3333-4444-5555-666666666666","harness_subagent":"aimpl0000000001"}
+{"at":"2026-08-19T10:45:01Z","agent":"impl","kind":"released","path":"src/impl.rs","pact_version":"0.17.0","harness":"claude-code","harness_session":"22222222-3333-4444-5555-666666666666","harness_subagent":"aimpl0000000001"}
+{"at":"2026-08-19T10:55:00Z","agent":"docs","kind":"expired","path":"docs/guide.md","detail":"swept by late","pact_version":"0.17.0"}
+not a ledger row
+{"at":"2026-08-19T14:00:00Z","agent":"orch","kind":"context","pact_version":"0.17.0","context_key":"wave","context_value":"3"}

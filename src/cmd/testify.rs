@@ -1307,6 +1307,9 @@ mod tests {
             harness_session: Some("cd7c75eb-c39f-4be4-92ae-29efda5d7d69".into()),
             harness_subagent: Some("a18a1d576ceef7599".into()),
             branch: Some("wt/testify".into()),
+            kind: None,
+            holder: None,
+            ttl_secs: None,
         };
         assert_eq!(bead(&e), Some("recount-1cw.9"));
         assert_eq!(

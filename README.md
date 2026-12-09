@@ -111,6 +111,22 @@ the same as building for extension: a mechanism that makes a third connector
 have written anyway. [docs/connectors.md](docs/connectors.md) has the interface
 and the ownership rule it enforces.
 
+### Friction is measured, never scored
+
+`recount friction` asks where a fleet's time went: waiting on a lease, writing
+to agents that had already gone, retrying a command that failed the same way,
+reading again what compaction took away. A single efficiency number would be
+easier to quote. It would also mix measured, estimated and unknown durations
+into one figure that nobody can check, and fill the unknown part with zero.
+
+So there is no score. Each finding says which of those three kinds its duration
+is, how sure it is (from *confirmed* down to *unknown*), and which ledger,
+message or transcript lines it was read from. Waste is never inferred from a
+gap between events. A gap between two transcript lines might be model
+reasoning, a human typing or nothing at all, and nothing records which.
+[docs/friction.md](docs/friction.md) has the model, what it found on eight real
+ledgers, and what pact would have to record to measure more.
+
 ## What recount deliberately is not
 
 No TUI. No daemon. No network access of any kind. No embeddings, no semantic

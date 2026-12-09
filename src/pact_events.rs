@@ -101,6 +101,16 @@ pub struct Event {
     pub harness_subagent: Option<String>,
     /// The git branch the agent acted on, as pact saw it.
     pub branch: Option<String>,
+    /// What happened: `acquired`, `released`, `refused`, `expired`, … The
+    /// join never reads it; `friction` does, to reconstruct holds and waits.
+    /// `None` only on a row that does not say, which pact never writes.
+    pub kind: Option<String>,
+    /// `kind: "refused"` (and pact's other displacement rows): the agent that
+    /// held the path at that moment.
+    pub holder: Option<String>,
+    /// The TTL in seconds of the lease an `acquired`/`renewed` row is about.
+    /// `None` on rows written before pact recorded it.
+    pub ttl_secs: Option<u64>,
 }
 
 /// A whole ledger, plus what it cost to read.
@@ -189,7 +199,7 @@ pub fn read(path: &Path) -> Result<Events> {
 }
 
 /// The subset of the ledger row recount reads. Every other field pact writes
-/// — `kind`, `scope`, `ttl_secs`, `head`, `pact_version`, `protocol_hash`,
+/// — `scope`, `ttl_secs`, `head`, `pact_version`, `protocol_hash`,
 /// `content_hash`, `context_key`, `context_value`, `chain_hash`, and whatever
 /// the version after 0.11.0 adds — is dropped here by
 /// serde's default of ignoring unknown fields. That default IS the tolerance
@@ -216,6 +226,12 @@ struct Row {
     harness_subagent: Option<String>,
     #[serde(default)]
     branch: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    holder: Option<String>,
+    #[serde(default)]
+    ttl_secs: Option<u64>,
 }
 
 fn parse_line(raw: &str, line: usize) -> Result<Event> {
@@ -232,6 +248,9 @@ fn parse_line(raw: &str, line: usize) -> Result<Event> {
         harness_session: row.harness_session,
         harness_subagent: row.harness_subagent,
         branch: row.branch,
+        kind: row.kind,
+        holder: row.holder,
+        ttl_secs: row.ttl_secs,
     })
 }
 

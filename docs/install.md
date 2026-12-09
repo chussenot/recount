@@ -100,7 +100,10 @@ Any. There is no pact crate and no shared schema: recount reads
 `.pact/events.jsonl` as JSON lines, takes the ten fields the join uses (`at`,
 `agent`, `path`, `invoked_from`, `detail`, and the attribution chain pact 0.11.0
 began stamping: `harness`, `model`, `harness_session`, `harness_subagent`,
-`branch`) and ignores every other field. A field pact adds later is ignored until
+`branch`) plus three more `friction` uses (`kind`, `holder`, `ttl_secs`), and
+ignores every other field. `friction` also reads `.pact/messages.jsonl` (`id`,
+`at`, `from`, `to`, `subject`, `kind`, `about`, `in_reply_to`) and, where they
+exist, the read receipts in `.pact/read/<agent>.json`. A field pact adds later is ignored until
 recount has a use for it; a field it stops writing degrades the answer it fed,
 never the parse.
 

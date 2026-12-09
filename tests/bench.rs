@@ -626,6 +626,120 @@ fn generate(home: &Path, repo: &Path, target: DateTime<Utc>) -> u64 {
     total
 }
 
+/// `friction` reads every transcript twice — once for discovery and
+/// attribution, the same pass `sessions` makes, and once for the tool calls —
+/// plus the ledger and the message store. This is its own ceiling, on a corpus
+/// shaped like what it reads: tool calls and results, not prose.
+const FRICTION_SESSIONS: usize = 200;
+const FRICTION_CALLS: usize = 500;
+const FRICTION_RESULT_BYTES: usize = 900;
+const FRICTION_CEILING: Duration = Duration::from_secs(4);
+
+#[test]
+#[ignore = "generates ~200MB; run explicitly, in release: cargo test --release --test bench -- --ignored --nocapture"]
+fn friction_on_a_tool_heavy_corpus() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let repo_dir = tempfile::tempdir().expect("tempdir");
+    let repo = repo_dir.path().canonicalize().expect("canonicalize");
+    git_init(&repo);
+    let start = Utc.with_ymd_and_hms(2026, 1, 15, 8, 0, 0).unwrap();
+    let bytes = generate_tools(home.path(), &repo, start);
+    let args = [
+        "friction".to_string(),
+        "--repo".to_string(),
+        repo.display().to_string(),
+        "--json".to_string(),
+    ];
+    let run = twice(home.path(), &args);
+    let findings = serde_json::from_str::<serde_json::Value>(&run.1.stdout)
+        .ok()
+        .and_then(|v| v["findings"].as_array().map(Vec::len))
+        .unwrap_or(0);
+
+    println!("\n{}", header());
+    println!(
+        "corpus            : {FRICTION_SESSIONS} transcripts × {FRICTION_CALLS} tool calls, {} total; ledger 5000 rows, 1000 messages",
+        mb(bytes)
+    );
+    println!("FRICTION CEILING  — unwindowed `friction` over the whole corpus   < 4 s");
+    println!(
+        "  run 1 {}   run 2 {}   exit {}   [{findings} findings]",
+        ms(run.0.took),
+        ms(run.1.took),
+        run.1.code
+    );
+    println!("  {}", verdict(run.1.took, FRICTION_CEILING));
+    assert_eq!(run.1.code, 0, "{}", run.1.stderr);
+    assert!(findings > 0, "the corpus plants friction; none was found");
+    if cfg!(debug_assertions) {
+        println!("DEBUG BUILD — nothing asserted. Re-run with --release.\n");
+        return;
+    }
+    assert!(
+        run.1.took < FRICTION_CEILING,
+        "friction took {}, ceiling {}",
+        ms(run.1.took),
+        ms(FRICTION_CEILING)
+    );
+}
+
+/// Transcripts of tool calls with results (every 25th one failing, every
+/// 50th file read re-read), a ledger with contention, and a message store.
+fn generate_tools(home: &Path, repo: &Path, start: DateTime<Utc>) -> u64 {
+    let dir = home.join(".claude").join("projects").join(encode(repo));
+    fs::create_dir_all(&dir).expect("session dir");
+    let cwd = serde_json::to_string(&repo.display().to_string()).expect("cwd json");
+    let output = serde_json::to_string(&"compiling crate ok\n".repeat(FRICTION_RESULT_BYTES / 19))
+        .expect("output json");
+    let mut total = 0;
+    for s in 0..FRICTION_SESSIONS {
+        let path = dir.join(format!("tools-{s:04}.jsonl"));
+        let file = File::create(&path).expect("session file");
+        let mut w = BufWriter::new(&file);
+        for c in 0..FRICTION_CALLS {
+            let at = start + chrono::Duration::seconds((s * 7 + c * 6) as i64);
+            let ts = at.to_rfc3339_opts(SecondsFormat::Millis, true);
+            let done =
+                (at + chrono::Duration::seconds(2)).to_rfc3339_opts(SecondsFormat::Millis, true);
+            let (name, input) = if c % 2 == 0 {
+                (
+                    "Bash",
+                    format!(r#"{{"command":"cargo build -p crate{}"}}"#, c % 7),
+                )
+            } else {
+                ("Read", format!(r#"{{"file_path":"src/m{}.rs"}}"#, c % 50))
+            };
+            let error = if c % 25 == 0 {
+                r#","is_error":true"#
+            } else {
+                ""
+            };
+            writeln!(w, r#"{{"type":"assistant","sessionId":"t{s:04}","cwd":{cwd},"timestamp":"{ts}","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"c{c}","name":"{name}","input":{input}}}]}}}}"#).expect("write");
+            writeln!(w, r#"{{"type":"user","sessionId":"t{s:04}","cwd":{cwd},"timestamp":"{done}","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"c{c}"{error},"content":{output}}}]}}}}"#).expect("write");
+        }
+        w.flush().expect("flush");
+        drop(w);
+        total += file.metadata().expect("metadata").len();
+    }
+    let pact = repo.join(".pact");
+    fs::create_dir_all(&pact).expect(".pact");
+    let mut events = BufWriter::new(File::create(pact.join("events.jsonl")).expect("events"));
+    for i in 0..5000usize {
+        let at = (start + chrono::Duration::seconds(i as i64))
+            .to_rfc3339_opts(SecondsFormat::Secs, true);
+        let (agent, path) = (format!("a{}", i % 40), format!("src/m{}.rs", i % 30));
+        let kind = ["acquired", "refused", "released", "refused"][i % 4];
+        writeln!(events, r#"{{"at":"{at}","agent":"{agent}","kind":"{kind}","path":"{path}","holder":"a{}","ttl_secs":2700}}"#, (i + 1) % 40).expect("event");
+    }
+    let mut msgs = BufWriter::new(File::create(pact.join("messages.jsonl")).expect("messages"));
+    for i in 0..1000usize {
+        let at = (start + chrono::Duration::seconds(i as i64 * 5))
+            .to_rfc3339_opts(SecondsFormat::Secs, true);
+        writeln!(msgs, r#"{{"id":"m{i}","at":"{at}","from":"a{}","to":["a{}"],"subject":"src/m{}.rs changed","kind":"watch-notice","about":["src/m{}.rs"]}}"#, i % 40, (i + 3) % 40, i % 30, i % 30).expect("message");
+    }
+    total
+}
+
 /// The keyed half of the corpus: one subagent transcript at the nested path
 /// `claude_code::keyed` joins to, and a one-row ledger that names it.
 ///
