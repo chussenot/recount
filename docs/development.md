@@ -211,8 +211,8 @@ middle, newest and oldest section, and a version that is a prefix of another
 
 ## Test layout
 
-At 0.2.0, `cargo test` runs 156 unit tests, 10 degradation tests, 3 fixture
-tests and 8 keyed tests; the 3 bench tests are `#[ignore]`d. Counts drift; the
+At 0.3.0, `cargo test` runs 177 unit tests, 10 degradation tests, 3 fixture
+tests, 9 keyed tests and 12 friction tests; the 4 bench tests are `#[ignore]`d. Counts drift; the
 `test result:` lines are the current answer.
 
 **Unit tests live in-module**, under `#[cfg(test)]`, next to the code they pin.

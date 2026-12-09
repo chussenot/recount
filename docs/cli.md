@@ -4,7 +4,7 @@ Every command, every flag, every exit code, every `--json` shape. This is the
 page to look things up in; [../README.md](../README.md) is the page that says
 why any of it is shaped this way.
 
-Verified against `recount 0.2.0`. `scripts/check-docs.sh` compares the
+Verified against `recount 0.3.0`. `scripts/check-docs.sh` compares the
 `Commands` block below against the built binary in both directions, so a flag
 that is missing here, or offered here and rejected by the parser, fails the
 build.

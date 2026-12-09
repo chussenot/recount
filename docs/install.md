@@ -23,7 +23,7 @@ been faster since (~1.0-1.2 s); the ratio is the point. See [performance.md](per
 Check what you got:
 
 ```bash
-recount --version   # recount 0.2.0
+recount --version   # recount 0.3.0
 recount doctor      # can a join even run here?
 ```
 
@@ -166,7 +166,7 @@ mise's GitHub backend reads those releases directly, so on the three targets
 above the binary is one command, with no Rust toolchain involved:
 
 ```bash
-mise use -g github:chussenot/recount@latest   # or @0.2.0 to pin
+mise use -g github:chussenot/recount@latest   # or @0.3.0 to pin
 recount --version
 ```
 
@@ -179,7 +179,7 @@ same line in that repository's `mise.toml`:
 
 ```toml
 [tools]
-"github:chussenot/recount" = "0.2.0"
+"github:chussenot/recount" = "0.3.0"
 ```
 
 Pin a version rather than `latest` there: a pact audit read through recount
