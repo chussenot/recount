@@ -245,14 +245,30 @@ pub fn run(args: &FrictionArgs, json: bool) -> Result<u8> {
         .repo
         .clone()
         .expect("clap requires --repo without --compare");
-    let worktrees = worktree::worktrees(&arg_repo)?;
-    let dirs: Vec<PathBuf> = worktree::session_dirs(&arg_repo)?
+    let mut worktrees = worktree::worktrees(&arg_repo)?;
+    let mut dirs: Vec<PathBuf> = worktree::session_dirs(&arg_repo)?
         .into_iter()
         .filter(|d| d.is_dir())
         .collect();
     let repo = worktrees
         .first()
         .map_or_else(|| arg_repo.clone(), |w| w.path.clone());
+    // A finished fleet has removed its worktrees; the ledger still names
+    // each agent's session and checkout, which finds their transcripts.
+    let ledger = pact_events::read(&pact_events::events_path(&repo)).unwrap_or_default();
+    let removed = worktree::removed_from_ledger(
+        &worktrees,
+        ledger
+            .events
+            .iter()
+            .filter_map(|e| Some((e.harness_session.as_deref()?, e.worktree.as_deref()?))),
+    );
+    for w in removed {
+        if !dirs.contains(&w.session_dir) {
+            dirs.push(w.session_dir.clone());
+        }
+        worktrees.push(w);
+    }
     let window = args.window.window();
     let found = sessions::collect(&connector::registry(), &repo, &worktrees, &dirs, &window);
     let report = analyse(args, &repo, &found.sessions);

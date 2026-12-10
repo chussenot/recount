@@ -147,6 +147,57 @@ pub fn session_dirs(repo: &Path) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
+/// Checkouts git no longer lists, recovered from the ledger: a fleet removes
+/// its worktrees when it is done, and their transcripts stay behind.
+///
+/// Each `(session, worktree)` pair is a ledger row's `harness_session` and
+/// `worktree`. The transcript is the file named by that exact session id in
+/// some projects directory, which needs no decoding; the checkout's path is a
+/// `cwd` the transcript states, kept only when its last component is the
+/// ledger's worktree name and its encoding is that directory's name. A pair
+/// whose worktree `known` already has, or whose transcript is gone, adds
+/// nothing.
+pub fn removed_from_ledger<'a>(
+    known: &[Worktree],
+    rows: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<Worktree> {
+    removed_under(&projects_root(), known, rows)
+}
+
+fn removed_under<'a>(
+    root: &Path,
+    known: &[Worktree],
+    rows: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<Worktree> {
+    let dirs: Vec<PathBuf> = std::fs::read_dir(root)
+        .map(|it| it.flatten().map(|d| d.path()).collect())
+        .unwrap_or_default();
+    let mut out: Vec<Worktree> = Vec::new();
+    let mut tried = HashSet::new();
+    for (session, name) in rows {
+        if !tried.insert((session, name)) || known.iter().chain(&out).any(|w| w.name == name) {
+            continue;
+        }
+        let file = format!("{session}.jsonl");
+        let Some(dir) = dirs.iter().find(|d| d.join(&file).is_file()) else {
+            continue;
+        };
+        let cwds = crate::connector::claude_code::scan(&dir.join(&file))
+            .identity
+            .cwds;
+        let found = cwds.into_iter().find(|c| {
+            c.file_name().is_some_and(|n| n == name)
+                && dir
+                    .file_name()
+                    .is_some_and(|d| d.to_string_lossy() == encode(c))
+        });
+        if let Some(path) = found {
+            out.push(describe(path));
+        }
+    }
+    out
+}
+
 /// A filesystem path -> the directory name Claude Code encodes it as under
 /// `~/.claude/projects`. The encoding is the one observed in
 /// `docs/format-notes.md` §1, not a guess: every character that is not
@@ -414,5 +465,30 @@ mod tests {
         );
         assert!(for_cwd(&wts, Path::new("/elsewhere")).is_none());
         assert!(for_cwd(&[], Path::new("/r")).is_none());
+    }
+
+    #[test]
+    fn a_removed_worktree_is_recovered_from_the_ledger_by_its_session_id() {
+        let root = tempfile::tempdir().unwrap();
+        let gone = Path::new("/srv/fleet/pact.wt/pact-r69");
+        let dir = root.path().join(encode(gone));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = format!(
+            r#"{{"type":"user","sessionId":"s-1","cwd":"{}","timestamp":"2026-12-10T17:02:20Z","message":{{"role":"user","content":"go"}}}}"#,
+            gone.display()
+        );
+        std::fs::write(dir.join("s-1.jsonl"), format!("{line}\n")).unwrap();
+        let rows = [
+            ("s-1", "pact-r69"),
+            ("s-1", "pact-r69"),
+            ("s-2", "pact-3ld"),
+        ];
+        let found = removed_under(root.path(), &[], rows);
+        assert_eq!(found.len(), 1, "s-2 has no transcript: nothing to recover");
+        assert_eq!(found[0].path, gone);
+        assert_eq!(found[0].name, "pact-r69");
+        assert!(!found[0].alive);
+        // A name the ledger gives another checkout is not this transcript's.
+        assert!(removed_under(root.path(), &[], [("s-1", "other")]).is_empty());
     }
 }
