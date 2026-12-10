@@ -371,6 +371,22 @@ From those:
 - **merge lag** is first landing − close. Its kind follows the close: derived
   from a tracker close, estimated from a handoff or a last release, and its
   `sources` name both.
+- An **outcome** per bead, decided by the first record that applies:
+  `verified-merged` (a `merged` row whose verify command passed),
+  `merged-unverified` (landed without a passing command, or known only from a
+  mutex note), `closed-unmerged` (closed in the tracker or handed off, never
+  landed), `abandoned` (no landing and no close, and the last hold expired or
+  was reclaimed, or the last merge was reverted), `open` (none of these).
+  `outcome_why` names the record. `plan.outcomes` counts them, and
+  `plan.outcome_figures` states each count as a figure: its kind is the
+  weakest record behind a bead in it, and its coverage says how many of those
+  beads a recorded row decided rather than the absence of one. The last three
+  outcomes rest on a close *not* being recorded, which only the tracker's
+  export can rule out, so without it they are `estimated`, even at zero; with
+  merges known only from mutex notes, which carry no verdict, the two merge
+  outcomes are estimated too. `friction --compare` carries these figures, so a
+  delta between a run with the tracker and one without says it is not like
+  for like.
 - A **wave** runs from its earliest bead start to its latest bead becoming
   available. The gap to the next wave is negative when they overlapped, and the
   digest prints it as `overlap`.

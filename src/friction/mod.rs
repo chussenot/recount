@@ -26,6 +26,7 @@
 pub mod compare;
 pub mod figure;
 pub mod ledger;
+pub mod outcomes;
 pub mod plan;
 pub mod progress;
 pub mod tokens;

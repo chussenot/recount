@@ -160,14 +160,18 @@ ledger's worktrees are still alive.
 - **`friction --compare` compares numbers, not tools.** Both exports carry
   schema 1 whichever recount wrote them, so a delta can come from a newer
   recount finding more (a new finding kind, a recorded wait replacing an
-  inferred one) rather than from the run. It does not check that the two
-  windows are alike, or that a figure has the same kind on both sides. A sum
-  with any unknown row is unknown, never a partial total.
+  inferred one) rather than from the run. It flags a row whose sides differ in
+  kind or coverage, but it does not check that the two windows are alike: read
+  `a_window` and `b_window`. A sum with any unknown row is unknown, never a
+  partial total.
 - **Per-bead outcomes are counts over inferences.** `plan.outcomes` counts
   beads by outcome, and an outcome is only as firm as its inputs: a
   `closed-unmerged` bead may be closed by its handoff (an estimate), and
   `abandoned` reads an expired hold as giving up. Each bead's `outcome_why`
-  says which.
+  says which, and `plan.outcome_figures` states each count's kind and how many
+  of its beads a recorded row decided. `closed-unmerged`, `abandoned` and
+  `open` rest on a close not being recorded: without the tracker's export they
+  are `estimated`, even at zero.
 - **A passing merge verification is only that.** A `verified` verdict says the
   command given to `pact merge --verify` passed on the merged result. It is not
   a statement about the work.

@@ -334,10 +334,16 @@ fn every_figure_keeps_the_evidence_contract() {
                 "{f}"
             );
         }
-        // A count git observed can be a true zero (no commit in the window).
+        // A count git observed can be a true zero (no commit in the window),
+        // and so can a count of the report's beads by outcome: its kind and
+        // coverage say how firm that zero is.
         let git_count =
             f["unit"] == "count" && f["sources"].as_array().unwrap().iter().any(|s| s == "git");
-        if !git_count {
+        let outcome_count = f["unit"] == "count"
+            && f["coverage"]["population"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("beads with this outcome"));
+        if !git_count && !outcome_count {
             assert_ne!(f["value"], 0, "zero is suspicious for an unknown: {f}");
         }
     }
@@ -422,8 +428,9 @@ fn compare_reads_two_exports_on_a_pinned_key_list() {
     std::fs::write(&a, doc.to_string()).unwrap();
     // b: the same run with one more verified merge and its tokens unknown.
     let mut later = doc.clone();
-    later["plan"]["outcomes"]["verified-merged"] =
-        (doc["plan"]["outcomes"]["verified-merged"].as_u64().unwrap() + 1).into();
+    let one_more = doc["plan"]["outcomes"]["verified-merged"].as_u64().unwrap() + 1;
+    later["plan"]["outcomes"]["verified-merged"] = one_more.into();
+    later["plan"]["outcome_figures"]["verified-merged"]["value"] = one_more.into();
     std::fs::write(&b, later.to_string()).unwrap();
 
     let run = f.run(&["--json", "friction", "--compare", "a.json", "b.json"]);
@@ -487,5 +494,114 @@ fn compare_reads_two_exports_on_a_pinned_key_list() {
             .contains("not a `recount friction --json` export"),
         "{}",
         bad.stderr
+    );
+}
+
+/// Phase 1's definition of done: two runs of one plan compare with one
+/// command, and every number carries its kind, source and coverage. The second
+/// export is the same plan read without the tracker's export, so the outcomes
+/// that rest on a close not being recorded become estimates; the comparison
+/// must say so instead of diffing them as if they were alike.
+#[test]
+fn two_runs_of_one_plan_compare_with_every_number_carrying_its_evidence() {
+    let with = fleet();
+    let without = Fixture::new();
+    for name in [
+        "events.jsonl",
+        "messages.jsonl",
+        "plan.json",
+        "read/a1.json",
+    ] {
+        without.file4(&format!(".pact/{name}"), &format!("pact-0.18/{name}"));
+    }
+    let (a, _) = friction(&with, true);
+    let (b, _) = friction(&without, true);
+    assert_eq!(a["closure"]["tracker"], "present");
+    assert_eq!(b["closure"]["tracker"], "absent");
+
+    for doc in [&a, &b] {
+        let figures = &doc["plan"]["outcome_figures"];
+        for (outcome, n) in doc["plan"]["outcomes"].as_object().unwrap() {
+            let f = &figures[outcome];
+            assert_eq!(&f["value"], n, "{outcome}: the figure is the count");
+            assert!(KINDS.contains(&f["kind"].as_str().unwrap()), "{outcome}");
+            assert!(f["coverage"].is_object(), "{outcome}: coverage is stated");
+            let sources = f["sources"].as_array().unwrap();
+            assert!(!sources.is_empty(), "{outcome}");
+            assert!(sources
+                .iter()
+                .all(|s| SOURCES.contains(&s.as_str().unwrap())));
+        }
+    }
+    let kind = |doc: &Value, o: &str| doc["plan"]["outcome_figures"][o]["kind"].clone();
+    // A landing is a landing whether or not the tracker was read.
+    assert_eq!(kind(&a, "verified-merged"), "derived");
+    assert_eq!(kind(&b, "verified-merged"), "derived");
+    // "Open" and "abandoned" rest on no close being recorded.
+    for o in ["open", "abandoned", "closed-unmerged"] {
+        assert_eq!(kind(&a, o), "derived", "{o} with the tracker read");
+        assert_eq!(kind(&b, o), "estimated", "{o} without it");
+        assert!(
+            b["plan"]["outcome_figures"][o]["limitations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l.as_str().unwrap().contains("tracker's export")),
+            "{o}: the estimate says why"
+        );
+    }
+
+    std::fs::write(with.repo().join("a.json"), a.to_string()).unwrap();
+    std::fs::write(with.repo().join("b.json"), b.to_string()).unwrap();
+    let run = with.run(&["--json", "friction", "--compare", "a.json", "b.json"]);
+    assert_eq!(run.code, 0, "stderr:\n{}", run.stderr);
+    let c: Value = serde_json::from_str(&run.stdout).unwrap();
+    let metrics = c["metrics"].as_array().unwrap();
+    assert_eq!(metrics.len(), 19, "the pinned key list");
+    for m in metrics {
+        for s in [&m["a"], &m["b"]] {
+            assert!(s.get("coverage").is_some(), "{}: coverage key", m["key"]);
+            if s["value"].is_null() {
+                continue;
+            }
+            assert!(
+                KINDS.contains(&s["kind"].as_str().unwrap_or("none")),
+                "{}: a known number names its kind",
+                m["key"]
+            );
+            let sources = s["sources"].as_array().unwrap();
+            assert!(!sources.is_empty(), "{}: and its sources", m["key"]);
+            assert!(sources
+                .iter()
+                .all(|x| SOURCES.contains(&x.as_str().unwrap())));
+        }
+    }
+    let m = |k: &str| metrics.iter().find(|m| m["key"] == k).unwrap();
+    assert!(m("plan.outcomes.verified-merged")["caution"].is_null());
+    let open = m("plan.outcomes.open");
+    assert_eq!(open["delta"], 0.0, "the delta is still stated");
+    assert!(
+        open["caution"]
+            .as_str()
+            .unwrap()
+            .contains("a is derived and b is estimated"),
+        "{open}"
+    );
+    // No transcript on either side: unknown, never zero, and the coverage says why.
+    let tool = m("agents.tool_secs");
+    assert!(tool["a"]["value"].is_null() && tool["delta"].is_null());
+    assert_eq!(tool["a"]["coverage"]["observed"], 0);
+    assert!(m("tokens.requests")["delta"].is_null());
+
+    let digest = with.run(&["friction", "--compare", "a.json", "b.json"]);
+    assert!(
+        digest.stdout.contains("not like for like:"),
+        "{}",
+        digest.stdout
+    );
+    assert!(
+        digest.stdout.contains("(estimated, 0/2)"),
+        "{}",
+        digest.stdout
     );
 }
