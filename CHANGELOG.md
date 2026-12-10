@@ -2,6 +2,24 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## 0.5.0 - 2026-12-10
+#### Features
+- (**friction**) handoffs as edges, with the receiver's read and first activity - (01618a8) - Claude, *Claude Opus 5.5*
+#### Bug Fixes
+- (**friction**) a stale tracker export does not make "no close" derived - (4784e2c) - Claude, *Claude Opus 5.5*
+- (**friction**) compare carries every number's kind, sources and coverage - (9f7afae) - Claude, *Claude Opus 5.5*
+- (**friction**) find the transcripts of worktrees a fleet has removed - (950a488) - Clement Hussenot
+- (**friction**) an aborted merge attempt is not a landing - (352b80e) - Clement Hussenot
+#### Documentation
+- (**friction**) the freshness rule also fires on a live export; say so - (f1c8bc5) - Claude, *Claude Opus 5.5*
+- (**friction**) aborted merge attempts and removed worktrees - (1ea70a6) - Clement Hussenot
+#### Miscellaneous Chores
+- (**pact**) coordination log - (6a7b48e) - Claude, *Claude Opus 5.5*
+- (**pact**) coordination log for the Phase 1 closure - (007b8ec) - Claude, *Claude Opus 5.5*
+- (**pact**) coordination log - (79e112e) - Clement Hussenot
+
+- - -
+
 ## 0.4.1 - 2026-12-10
 #### Features
 - (**friction**) use pact's recorded cause and report handoff field presence - (2f71d9d) - Clement Hussenot
