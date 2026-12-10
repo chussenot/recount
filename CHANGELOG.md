@@ -2,6 +2,20 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## 0.4.0 - 2026-12-10
+#### Features
+- (**friction**) phase 1 execution intelligence - (556fe70) - Clement Hussenot
+- <span style="background-color: #d73a49; color: white; padding: 2px 6px; border-radius: 3px; font-weight: bold; font-size: 0.85em;">BREAKING</span>(**friction**) phase 0 evidence integrity for pact 0.18 ledgers - (31ea620) - Clement Hussenot
+#### Bug Fixes
+- (**friction**) keep unknowns unknown in compare, tokens and attempt signals - (00dc945) - Clement Hussenot
+#### Tests
+- (**claude_code**) sample only settled transcripts from the live corpus - (c0d45c7) - Clement Hussenot
+- (**worktree**) assert the observed directory names, not this machine's - (b37ba23) - Clement Hussenot
+#### Miscellaneous Chores
+- (**pact**) ignore pact runtime state - (47463f8) - Clement Hussenot
+
+- - -
+
 ## 0.3.0 - 2026-12-09
 
 recount 0.2.0 answered *who did this, and why*. 0.3.0 adds the other question
