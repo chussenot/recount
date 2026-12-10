@@ -151,6 +151,9 @@ pub struct Activity {
     pub usage_without_id: usize,
     /// `<synthetic>` assistant lines seen.
     pub synthetic: usize,
+    /// Counted requests whose `usage` lacks `input_tokens` or `output_tokens`:
+    /// the missing count reads as 0 in the totals, so the figure says so.
+    pub usage_incomplete: usize,
     /// `turn_duration` lines: when each was written, and its `durationMs`, the
     /// wall time of one user turn (docs/format-notes.md §12).
     pub turns: Vec<(DateTime<Utc>, u64)>,
@@ -267,6 +270,8 @@ pub fn read(path: &Path) -> Activity {
                         .and_then(Value::as_str)
                         .unwrap_or("unknown");
                     let tokens = Tokens::of(u);
+                    let incomplete =
+                        u.get("input_tokens").is_none() || u.get("output_tokens").is_none();
                     match msg.and_then(|m| m.get("id")).and_then(Value::as_str) {
                         _ if model == "<synthetic>" => out.synthetic += 1,
                         None => out.usage_without_id += 1,
@@ -279,6 +284,7 @@ pub fn read(path: &Path) -> Activity {
                                 }
                             }
                             None => {
+                                out.usage_incomplete += usize::from(incomplete);
                                 by_id.insert(id.to_string(), out.requests.len());
                                 out.requests.push(Request {
                                     id: id.to_string(),

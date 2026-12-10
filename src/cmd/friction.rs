@@ -304,6 +304,10 @@ pub(crate) fn analyse(
         a.calls.retain(|c| window.contains(c.ts));
         a.requests.retain(|r| window.contains(r.ts));
         a.turns.retain(|(t, _)| window.contains(*t));
+        // The active span is measured on the same window as tool time, or
+        // `unattributed` absorbs everything the transcript did outside it.
+        a.stamps.retain(|t| window.contains(*t));
+        a.compactions.retain(|c| window.contains(c.ts));
         let id = &s.fleet_identity;
         let (agent, attribution) = match (&id.agent, id.tier) {
             (Some(name), Tier::Keyed) => {
@@ -503,7 +507,7 @@ fn time_figures(
         .sum();
     m.insert(
         "turn_wall",
-        Figure::seconds((with_turns > 0).then_some(wall as f64 / 1000.0), Kind::Observed, &["transcript"])
+        Figure::seconds((with_turns > 0).then_some(wall as f64 / 1000.0), Kind::Derived, &["transcript"])
             .covering(with_turns, n, "transcripts with turn_duration lines")
             .limited("each turn_duration is a user turn's wall time from its prompt: tools, subagents and waiting included, not model time")
             .limited_if(with_turns < n, "subagent transcripts and older harness versions write no turn_duration"),
@@ -1172,7 +1176,7 @@ mod tests {
         let m = time_figures(&[&s], &t);
         let w = serde_json::to_value(&m["turn_wall"]).unwrap();
         assert_eq!(w["value"].as_f64(), Some(31.014));
-        assert_eq!(w["kind"], "observed");
+        assert_eq!(w["kind"], "derived", "a sum of observed lines");
         assert_eq!(w["coverage"]["observed"], 1);
     }
 }

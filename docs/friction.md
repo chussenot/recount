@@ -211,8 +211,8 @@ The same time is stated once more, as figures, in each agent's `time` map:
 (estimated: a remainder, not an observation), and `turn_wall`. That last one is
 the sum of Claude Code's `turn_duration` lines, which
 [format-notes.md](format-notes.md) §12 established to be a user turn's wall
-time from its prompt, tools and subagents included. It is observed, it is not
-model time, and its coverage counts the transcripts that carry it: subagent
+time from its prompt, tools and subagents included. Each line is observed and
+their sum is derived; it is not model time, and its coverage counts the transcripts that carry it: subagent
 transcripts write none.
 
 ### Tokens

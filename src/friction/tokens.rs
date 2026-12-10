@@ -57,7 +57,7 @@ pub fn account(sessions: &[Session]) -> Option<TokenReport> {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let (mut by_model, mut by_agent) = (BTreeMap::new(), BTreeMap::new());
     let mut total = Tokens::default();
-    let (mut requests, mut dups, mut without_id, mut synthetic) = (0, 0, 0, 0);
+    let (mut requests, mut dups, mut without_id, mut synthetic, mut incomplete) = (0, 0, 0, 0, 0);
     let mut conflicts = Vec::new();
     let mut carrying = 0;
     for s in sessions {
@@ -67,6 +67,7 @@ pub fn account(sessions: &[Session]) -> Option<TokenReport> {
         }
         without_id += a.usage_without_id;
         synthetic += a.synthetic;
+        incomplete += a.usage_incomplete;
         conflicts.extend(a.usage_conflicts.iter().cloned());
         for r in &a.requests {
             if !seen.insert(r.id.as_str()) {
@@ -98,6 +99,21 @@ pub fn account(sessions: &[Session]) -> Option<TokenReport> {
                 !conflicts.is_empty(),
                 "some request ids disagreed between lines; the first line's counts were kept",
             )
+            .limited_if(
+                without_id > 0,
+                "lines that carried usage but no request id are left out: they cannot be deduplicated",
+            )
+            .limited_if(
+                dups > 0,
+                "request ids found in more than one transcript are counted once, under the transcript read first",
+            )
+            .limited_if(
+                incomplete > 0,
+                "some requests' usage lacked an input or output count, which adds nothing to the total",
+            )
+            .limited(
+                "one request per message id, first line kept: a rule checked on Claude Code 2.1.319 to 2.1.341 transcripts (docs/format-notes.md §12) and applied unchecked to any other version",
+            )
             .limited("tokens of agents with no transcript on this machine are not here")
     };
     Some(TokenReport {
@@ -113,7 +129,8 @@ pub fn account(sessions: &[Session]) -> Option<TokenReport> {
         )),
         requests: cover(Figure::count(
             any.then_some(requests),
-            Kind::Observed,
+            // A count after deduplication, not a number any line states.
+            Kind::Derived,
             &["transcript"],
         )),
         by_model,
