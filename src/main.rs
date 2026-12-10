@@ -33,6 +33,7 @@ mod cli;
 mod cmd;
 mod connector;
 mod friction;
+mod git;
 mod join;
 mod model;
 mod pact_events;

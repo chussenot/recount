@@ -51,6 +51,11 @@
     "fx-gat": {"closed_from": null, "closed": null, "handed_off": null},
     "fx-add": {"closed_from": null, "closed": null, "handed_off": null}
   },
+  "outcome": {
+    "_about": "hand-written: fx-alp landed verified; fx-eps landed verified through the wt/fx-del branch; fx-gam landed unverified; fx-bet's only merge was reverted; fx-del's one hold (x1 on README.md) expired with nothing landed or closed; fx-gat and fx-add have no rows",
+    "fx-alp": "verified-merged", "fx-eps": "verified-merged", "fx-gam": "merged-unverified",
+    "fx-bet": "abandoned", "fx-del": "abandoned", "fx-gat": "open", "fx-add": "open"
+  },
   "closure_coverage": {"observed": 2, "eligible": 7, "by_source": {"bead-closed": 2, "handoff": 0, "last-release": 2, "none": 3}},
   "merge_lag": {
     "fx-alp": {"secs": 0.044, "kind": "derived", "sources": ["merged-row", "bead-closed"]},

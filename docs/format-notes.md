@@ -1309,9 +1309,16 @@ and `output_tokens_details.thinking_tokens`. No line carries a cost.
    exactly one entry on 10,848 lines and is absent on 1; nothing here shows a
    request with several iterations.
 
-**Still open:** whether `iterations` can hold more than one entry and what the
-top-level figures are then; whether older harness versions behaved the same
-(none before 2.1.322 was checked); and an OpenTelemetry cross-check, skipped —
-capturing Claude Code's own export needs a fresh harness session run with a
-console or file exporter, which this study did not run. Until questions 1–5
-hold on a wider corpus, Phase 1 token accounting does not start.
+**Widened, same day:** every transcript on this machine touched in the last 60
+days — 82 top-level and 323 subagent files, 18 harness versions from 2.1.319 to
+2.1.341, 28,178 usage-carrying lines, 14,618 request ids, 9,928 of them on
+several lines. Conflicts: 0. Lines without an id: 0. `iterations` with more
+than one entry: 0. Questions 1–4 hold; question 5 rests on the three sessions
+above. Phase 1 counts each request id once, keeps subagents apart, and reports
+a conflict if one ever appears instead of choosing a side.
+
+**Still open:** what the figures mean when `iterations` has more than one entry
+(never seen); versions before 2.1.319 (pruned from this machine); and an
+OpenTelemetry cross-check, skipped — capturing Claude Code's own export needs a
+fresh harness session run with a console or file exporter, which this study did
+not run.

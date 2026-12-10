@@ -141,6 +141,16 @@ ledger's worktrees are still alive.
   and last ledger rows bound what was observed; `friction` names the interval
   from a bead being ready to its first row, and does not call it a dispatch
   delay.
+- **Git sees commits, not work.** Uncommitted work is invisible; an amend or
+  rebase rewrites the hashes a ledger may have recorded, so commits are joined
+  on trailer, bead id and time instead; a cherry-pick appears twice; a squash
+  merge loses every per-agent trailer; a shallow clone or a pruned branch hides
+  history, which `git.shallow` and the figures' limitations say. A commit
+  without a trailer is unattributed, not guessed. Re-touches are candidates,
+  never rework.
+- **Tokens are what the transcript says.** One count per request id, subagents
+  apart, and nothing for an agent whose transcript is not on this machine. No
+  line carries a cost, and recount prices nothing.
 - **A passing merge verification is only that.** A `verified` verdict says the
   command given to `pact merge --verify` passed on the merged result. It is not
   a statement about the work.

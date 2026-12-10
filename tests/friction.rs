@@ -94,6 +94,80 @@ fn every_source_is_read_and_attributed() {
     );
 }
 
+/// Transcripts without usage lines make tokens unknown, never zero.
+#[test]
+fn tokens_without_usage_lines_are_unknown_not_zero() {
+    let doc = friction(&fleet(), &[]);
+    let t = &doc["tokens"];
+    assert!(t["output_tokens"]["value"].is_null(), "{t:#}");
+    assert_eq!(t["output_tokens"]["coverage"]["observed"], 0);
+    assert_eq!(t["output_tokens"]["coverage"]["eligible"], 2);
+}
+
+/// Each agent's time is stated once, every part labelled by how it is known.
+#[test]
+fn agent_time_is_stated_once_with_its_kind() {
+    let doc = friction(&fleet(), &[]);
+    let a = doc["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == "impl")
+        .unwrap();
+    let t = &a["time"];
+    assert_eq!(t["tool"]["kind"], "derived");
+    assert_eq!(t["tool"]["value"].as_f64(), a["tool_secs"].as_f64());
+    assert_eq!(t["unattributed"]["kind"], "estimated");
+    assert_eq!(
+        t["unattributed"]["value"].as_f64(),
+        a["unattributed_secs"].as_f64()
+    );
+    assert!(
+        t["turn_wall"]["value"].is_null(),
+        "no turn_duration lines: unknown, not 0"
+    );
+    assert_eq!(t["turn_wall"]["coverage"]["observed"], 0);
+}
+
+/// Git is read inside the ledger's window: trailers counted, untrailered
+/// commits unattributed, never guessed.
+#[test]
+fn git_commits_in_the_window_are_read_as_optional_evidence() {
+    let f = fleet();
+    let commit = |file: &str, when: &str, trailer: Option<&str>| {
+        std::fs::write(f.repo().join(file), when).unwrap();
+        let mut c = std::process::Command::new("git");
+        c.arg("-C").arg(f.repo());
+        c.env("GIT_COMMITTER_DATE", when)
+            .env("GIT_AUTHOR_DATE", when);
+        c.env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t");
+        c.env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t");
+        let add = std::process::Command::new("git")
+            .arg("-C")
+            .arg(f.repo())
+            .args(["add", file])
+            .status()
+            .unwrap();
+        assert!(add.success());
+        c.args(["commit", "-q", "-m", file]);
+        if let Some(t) = trailer {
+            c.args(["--trailer", &format!("Pact-Agent={t}")]);
+        }
+        assert!(c.status().unwrap().success());
+    };
+    commit("one.txt", "2026-08-19T10:30:00Z", Some("impl"));
+    commit("two.txt", "2026-08-19T11:00:00Z", None);
+    commit("late.txt", "2026-09-30T11:00:00Z", Some("impl")); // outside the window
+    let doc = friction(&f, &[]);
+    let g = &doc["git"];
+    assert!(g["note"].is_null(), "{g:#}");
+    assert_eq!(g["commits"]["value"], 2);
+    assert_eq!(g["trailer_coverage"]["value"], 0.5);
+    assert_eq!(g["retouch_rate"]["kind"], "proxy");
+    assert!(doc["attempts"].is_array());
+}
+
 /// Ten agents working at once must not read as ten times the elapsed time.
 #[test]
 fn concurrent_agent_time_is_not_wall_clock_and_runs_split_on_silence() {
@@ -365,6 +439,9 @@ fn waves_beads_and_the_critical_path_come_from_the_plan_and_the_ledger() {
     // A ledger from before `merged` rows: merges are known from mutex notes,
     // and verification is unknown — null, with 0 of 6 merges covered.
     assert_eq!(b["merged_from"], "mutex-note");
+    // Known only from a mutex note: landed, verification unknown.
+    assert_eq!(b["outcome"], "merged-unverified");
+    assert_eq!(doc["plan"]["outcomes"]["verified-merged"], 0);
     assert!(b["verdict"].is_null());
     let v = &doc["runs"][0]["verification"];
     assert!(v["verdicts"].is_null());

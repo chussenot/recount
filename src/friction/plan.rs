@@ -112,6 +112,19 @@ pub struct BeadRow {
     pub merge_count: usize,
     #[serde(skip)]
     merge_lines: Vec<usize>,
+    /// What became of the bead: `verified-merged` (landed, the merge
+    /// verification command passed), `merged-unverified` (landed without a
+    /// passing command, or known only from a mutex note), `closed-unmerged`
+    /// (closed in the tracker or handed off, never landed), `abandoned` (no
+    /// landing and no close, and its last hold expired or was reclaimed, or its
+    /// last merge was reverted), `open` (none of these: in progress, or not
+    /// started, as far as the records go).
+    pub outcome: &'static str,
+    /// The record that decided `outcome`, in words.
+    pub outcome_why: String,
+    /// How the bead's last hold ended, by row kind; `null` without holds.
+    #[serde(skip)]
+    last_hold_end: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -144,6 +157,8 @@ pub struct PlanReport {
     pub waves: Vec<WaveRow>,
     pub unplanned: Vec<String>,
     pub merges: usize,
+    /// Outcome → beads, over every bead in the report.
+    pub outcomes: BTreeMap<&'static str, usize>,
     pub critical_path: Vec<PathStep>,
     pub critical_path_note: &'static str,
 }
@@ -209,6 +224,9 @@ pub fn analyse(
         first_line: 0,
         merge_count: 0,
         merge_lines: Vec::new(),
+        outcome: "open",
+        outcome_why: String::new(),
+        last_hold_end: None,
     };
     if let Some(p) = plan {
         for b in p.beads() {
@@ -390,6 +408,40 @@ pub fn analyse(
             row.merge_lag = Some(Figure::derived_seconds(Some(secs(d)), &[m, c]));
         }
     }
+    // How each bead's last hold ended. Ending rows (an expiry, a reclaim)
+    // carry no bead, so they are tied to the acquire they close, by path.
+    let mut holding: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut ordered: Vec<&&Event> = events.iter().collect();
+    ordered.sort_by_key(|e| (e.at, e.line));
+    for e in ordered {
+        let Some(path) = e.path.as_deref().filter(|_| !internal(e)) else {
+            continue;
+        };
+        let end: Option<&'static str> = match e.kind.as_deref() {
+            Some("acquired") => {
+                if let Some(b) = e.bead.as_deref() {
+                    holding.insert(path, b);
+                }
+                None
+            }
+            Some("released") => Some("released"),
+            Some("expired") => Some("expired"),
+            Some("reclaimed") => Some("reclaimed"),
+            Some("stolen") => Some("stolen"),
+            Some("force-released") => Some("force-released"),
+            _ => None,
+        };
+        if let Some(k) = end {
+            if let Some(b) = holding.remove(path) {
+                if let Some(row) = beads.get_mut(b) {
+                    row.last_hold_end = Some(k);
+                }
+            }
+        }
+    }
+    for row in beads.values_mut() {
+        (row.outcome, row.outcome_why) = outcome(row);
+    }
     let mut silences = silences(events, pause_secs);
     silences.extend(declared.iter().copied());
     let silences = super::union(silences);
@@ -489,6 +541,22 @@ pub fn analyse(
         None => Vec::new(),
     };
     let critical_path = critical_path(&beads);
+    let outcomes: BTreeMap<&'static str, usize> = {
+        let mut m: BTreeMap<&'static str, usize> = [
+            "verified-merged",
+            "merged-unverified",
+            "closed-unmerged",
+            "abandoned",
+            "open",
+        ]
+        .into_iter()
+        .map(|k| (k, 0))
+        .collect();
+        for b in beads.values() {
+            *m.entry(b.outcome).or_default() += 1;
+        }
+        m
+    };
     Some(PlanReport {
         source: if plan.is_some() { "plan.json" } else { "ledger" },
         plan_at: plan.and_then(|p| p.at),
@@ -496,12 +564,54 @@ pub fn analyse(
         waves,
         unplanned,
         merges,
+        outcomes,
         critical_path,
         critical_path_note: "estimated: follows the plan's dependency edges (and handoff threads) back from the last bead with a dependency to become available, taking at each step the dependency that became available latest. Dependencies outside the plan, and any limit on how many beads ran at once, are not visible to it.",
     })
 }
 
 /// Every stretch of ledger silence at least `min_secs` long.
+fn outcome(row: &BeadRow) -> (&'static str, String) {
+    if row.merged.is_some() {
+        return match (row.verdict.as_deref(), row.merged_from) {
+            (Some("verified"), _) => ("verified-merged", "a merged row with verdict verified".into()),
+            (Some(v), _) => ("merged-unverified", format!("a merged row with verdict {v}")),
+            (None, Some("mutex-note")) => (
+                "merged-unverified",
+                "landed by a merge-mutex note; no merged row says whether a verification command ran"
+                    .into(),
+            ),
+            (None, _) => ("merged-unverified", "landed; no verdict recorded".into()),
+        };
+    }
+    if let Some(src @ ("bead-closed" | "handoff")) = row.closed_from {
+        return (
+            "closed-unmerged",
+            format!("closed ({src}) and never landed"),
+        );
+    }
+    if matches!(row.verdict.as_deref(), Some("reverted" | "revert-failed")) {
+        return (
+            "abandoned",
+            "its last merge was reverted and nothing landed after".into(),
+        );
+    }
+    if let Some(k @ ("expired" | "reclaimed")) = row.last_hold_end {
+        return (
+            "abandoned",
+            format!("no landing and no close; its last hold was {k}"),
+        );
+    }
+    (
+        "open",
+        if row.start.is_none() {
+            "no ledger row names it".into()
+        } else {
+            "no landing, no close, and its last hold was not lost".into()
+        },
+    )
+}
+
 fn secs(d: chrono::Duration) -> f64 {
     d.num_milliseconds() as f64 / 1000.0
 }

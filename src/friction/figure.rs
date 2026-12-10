@@ -17,7 +17,6 @@ use crate::pact_events::Event;
 pub enum Kind {
     /// A related signal stands in for the fact of interest. Part of the
     /// contract's vocabulary; nothing in Phase 0 reports one.
-    #[allow(dead_code)]
     Proxy,
     /// At least one input is inferred.
     Estimated,
@@ -51,6 +50,8 @@ pub const SOURCES: &[&str] = &[
     // Not in the spec's Phase 0 list: the existing message findings read the
     // store itself, and no listed name says that truthfully.
     "messages",
+    // Phase 1 (D18): `git log --no-merges`, optional; absent git is `null`.
+    "git",
 ];
 
 /// The kind a source contributes on its own.

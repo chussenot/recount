@@ -34,7 +34,8 @@ how the analysis reasons, what it found on real fleets, and what it cannot see.
 | `.pact/plan.json` | dependency edges, waves, gates, and beads added later with `pact plan add` (`additions`), and so which beads were unplanned | beads still come from the ledger and the handoff threads, without waves or unplanned work; `sources.plan` says `absent`, or `unreadable: <reason>` |
 | `.beads/interactions.jsonl` | when bd closed each bead (`status → closed`, last one wins) | every close is an estimate (a handoff or the last release) or unknown; `closure.tracker` says `absent` and the report says how to turn bd's audit trail on |
 | `.pact/read/<agent>.json` | when a message was read, or that it was not | every read status is **unknown**, never "unread" |
-| transcripts under the repo's session directories | tool calls with call and result times, errors, compactions, permission decisions | the agent's tool time and unattributed time are `null`, not zero |
+| transcripts under the repo's session directories | tool calls with call and result times, errors, compactions, permission decisions; per-request token usage; `turn_duration` | the agent's tool time, unattributed time, turn wall time, tokens, files written and test runs are `null`, not zero |
+| `git log --no-merges --name-only` over local branches, bounded to the ledger rows analysed | commits with their `Pact-Agent` trailer and files: commits per attempt, file overlap, concurrent overlap, re-touch candidates | `git.note` says why; every git figure is `null` and nothing else in the report changes |
 
 pact keeps `.pact/read/` local by default, so most repositories have no
 receipts. A recipient with no receipt file is unknown. Counting a missing file
@@ -158,7 +159,7 @@ by a source; `derived` — calculated from observed facts; `estimated` — at le
 one input inferred; `proxy`), `sources` (every source it depends on:
 `ledger`, `merged-row`, `mutex-note`, `context-row`, `plan.json`,
 `bead-closed`, `handoff`, `last-release`, `read-receipt`, `transcript`,
-`estimated-gap`, and `messages` for the message findings), `coverage`
+`estimated-gap`, `messages` for the message findings, and `git` for the optional git evidence), `coverage`
 (`observed` of `eligible`, and the `population` in words; `null` for a figure
 about one item) and `limitations`. A figure takes the weakest kind among its
 inputs. Each finding carries `evidence_kind` and `sources` the same way (its
@@ -204,6 +205,53 @@ per-agent row therefore reports:
 - `unattributed_secs`: everything else inside the agent's active stretches.
 
 Model reasoning duration is never reported, because nothing records it.
+
+The same time is stated once more, as figures, in each agent's `time` map:
+`tool` and `waiting_in_tool` (derived from the transcript), `unattributed`
+(estimated: a remainder, not an observation), and `turn_wall`. That last one is
+the sum of Claude Code's `turn_duration` lines, which
+[format-notes.md](format-notes.md) §12 established to be a user turn's wall
+time from its prompt, tools and subagents included. It is observed, it is not
+model time, and its coverage counts the transcripts that carry it: subagent
+transcripts write none.
+
+### Tokens
+
+`tokens` follows the rules §12 of [format-notes.md](format-notes.md) measured:
+Claude Code repeats one response's `usage` on every line of that response, so
+each `message.id` is counted once; `<synthetic>` lines are not requests; a
+subagent's requests are in its own transcript and never in its parent's, so the
+two are summed apart and a request id met twice is counted once and reported in
+`cross_transcript_duplicates`. Lines of one id that disagree are listed in
+`conflicts` and the first line is kept. `input_tokens` is input plus cache reads
+plus cache creation: everything sent. Coverage counts the transcripts that carry
+usage at all; without any, the figures are `null`.
+
+### Attempts, progress and stalls
+
+An attempt is one agent on one bead: from its first ledger row naming the bead
+to its last row before it names another or falls silent for `--gap`. Each row
+of `attempts` gives its commits (from git), the files it wrote and the test or
+check commands it ran (from its transcript), and its longest quiet stretch: the
+longest time with no write, no test run and no commit.
+
+A `stall` is that stretch when it lasts `STALL_MIN_SECS` (20 minutes) or more
+and the agent made `STALL_MIN_CALLS` (10) tool calls or more inside it: busy,
+producing nothing this report can see. A long edit keeps writing and a single
+long build is one call, so neither is a stall. It is retrospective and POSSIBLE:
+reading and exploring are legitimate, and nothing here watches a live run.
+
+### Git: overlap is a fact, re-touch a candidate
+
+With git present, `git` reports commits in the window, the share carrying a
+`Pact-Agent` trailer, and the share joined to an attempt (by trailer and time,
+or, without a trailer, by a bead id in the message; never by hash, because an
+amend or rebase changes it). Over attributed commits it counts **file overlap**
+(files changed by two or more attempts), **concurrent overlap** (those whose
+attempts overlapped in time), and the **re-touch rate**: files a later attempt
+changed after an earlier one, over files changed. The rate is a `proxy` and
+`retouch_candidates` lists the files. A file edited by three beads in a planned
+sequence re-touches twice and contains no rework; recount never reports rework.
 
 ### Runs, agent-time and concurrency
 
@@ -409,6 +457,7 @@ WAVES AND BEADS (plan.json written 2026-12-08T07:55:00Z; 5 planned, 6 with ledge
 | `reclaimed-hold` | coordination | ledger | CONFIRMED | a `reclaimed` row: `pact lease sweep` took back the displaced holder's lease, a recovery and not a steal | — |
 | `remerge` | rework | ledger | CONFIRMED | a bead's branch named by more than one merge-mutex acquire; `count` is the merges after the first | — |
 | `unplanned-work` | orchestration | ledger + plan | CONFIRMED (measured: the beads' spans summed) | beads with ledger rows that `.pact/plan.json` does not name; one finding for all of them | anything, when no plan was read |
+| `stall` | orchestration | transcript + ledger (+ git) | POSSIBLE (estimated) | an attempt's longest stretch with no write, test run or commit lasts 20 minutes or more with 10 tool calls or more inside it | a long edit (it keeps writing); one long build or test (one call); an attempt without a transcript |
 | `shared-identity` | orchestration | ledger | STRONG, or POSSIBLE when most of those worktrees carry the agent's own name | one agent writing rows from `PROXY_WORKTREES` or more worktrees, by `invoked_from` (`main` and `outside` not counted) | an agent in fewer worktrees |
 
 The three thresholds are constants in `src/friction/plan.rs`. `remerge` does not

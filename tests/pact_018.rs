@@ -24,6 +24,7 @@ const SOURCES: &[&str] = &[
     "transcript",
     "estimated-gap",
     "messages",
+    "git",
 ];
 
 fn truth() -> Value {
@@ -272,6 +273,13 @@ fn plan_context_and_closure_match_the_truth() {
             }
         }
     }
+    for (id, want) in t["outcome"].as_object().unwrap() {
+        if id.starts_with('_') {
+            continue;
+        }
+        assert_eq!(&bead(&doc, id)["outcome"], want, "{id}");
+    }
+    assert_eq!(doc["plan"]["outcomes"]["abandoned"], 2);
     let r = &t["ready_to_first_observed_activity"]["fx-gam"];
     let fig = &bead(&doc, "fx-gam")["ready_to_first_observed_activity"];
     assert!((fig["value"].as_f64().unwrap() - r["secs"].as_f64().unwrap()).abs() < 0.002);
@@ -326,7 +334,12 @@ fn every_figure_keeps_the_evidence_contract() {
                 "{f}"
             );
         }
-        assert_ne!(f["value"], 0, "zero is suspicious for an unknown: {f}");
+        // A count git observed can be a true zero (no commit in the window).
+        let git_count =
+            f["unit"] == "count" && f["sources"].as_array().unwrap().iter().any(|s| s == "git");
+        if !git_count {
+            assert_ne!(f["value"], 0, "zero is suspicious for an unknown: {f}");
+        }
     }
     for f in doc["findings"].as_array().unwrap() {
         assert!(KINDS.contains(&f["evidence_kind"].as_str().unwrap()), "{f}");
@@ -396,4 +409,83 @@ fn a_ledger_without_versions_says_what_it_cannot_know() {
         "estimated"
     );
     assert_eq!(doc["closure"]["tracker"], "absent");
+}
+
+/// `--compare` reads two exports on a fixed key list. The list is the
+/// contract: changing it must change this test.
+#[test]
+fn compare_reads_two_exports_on_a_pinned_key_list() {
+    let f = fleet();
+    let (doc, _) = friction(&f, true);
+    let a = f.repo().join("a.json");
+    let b = f.repo().join("b.json");
+    std::fs::write(&a, doc.to_string()).unwrap();
+    // b: the same run with one more verified merge and its tokens unknown.
+    let mut later = doc.clone();
+    later["plan"]["outcomes"]["verified-merged"] =
+        (doc["plan"]["outcomes"]["verified-merged"].as_u64().unwrap() + 1).into();
+    std::fs::write(&b, later.to_string()).unwrap();
+
+    let run = f.run(&["--json", "friction", "--compare", "a.json", "b.json"]);
+    assert_eq!(run.code, 0, "stderr:\n{}", run.stderr);
+    let c: Value = serde_json::from_str(&run.stdout).unwrap();
+    let keys: Vec<&str> = c["metrics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "runs",
+            "findings",
+            "plan.beads",
+            "plan.merges",
+            "plan.outcomes.verified-merged",
+            "plan.outcomes.merged-unverified",
+            "plan.outcomes.closed-unmerged",
+            "plan.outcomes.abandoned",
+            "plan.outcomes.open",
+            "closure.coverage",
+            "tokens.requests",
+            "tokens.output",
+            "tokens.input",
+            "agents.lease_held_secs",
+            "agents.lease_blocked_secs",
+            "agents.refusals",
+            "agents.tool_secs",
+            "agents.unattributed_secs",
+            "agents.failed_tool_calls",
+        ]
+    );
+    let m = |k: &str| {
+        c["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["key"] == k)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(m("plan.outcomes.verified-merged")["delta"], 1.0);
+    assert_eq!(m("plan.beads")["delta"], 0.0);
+    assert_eq!(
+        m("closure.coverage")["a"]["kind"],
+        doc["closure"]["coverage"]["kind"]
+    );
+    // No transcript in this fixture: tokens are null on both sides, and so is the delta.
+    assert!(m("tokens.output")["a"]["value"].is_null());
+    assert!(m("tokens.output")["delta"].is_null());
+    assert!(run.stderr.contains("FRICTION COMPARE"));
+
+    std::fs::write(f.repo().join("x.json"), r#"{"command":"testify"}"#).unwrap();
+    let bad = f.run(&["friction", "--compare", "a.json", "x.json"]);
+    assert_ne!(bad.code, 0);
+    assert!(
+        bad.stderr
+            .contains("not a `recount friction --json` export"),
+        "{}",
+        bad.stderr
+    );
 }

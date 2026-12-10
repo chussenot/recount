@@ -367,6 +367,7 @@ Always exits 0. See [Exit codes](#exit-codes).
 ```text
 recount friction --repo <PATH> [--since <WHEN>] [--until <WHEN>] [--agent <NAME>]
                  [--category <CATEGORY>]... [--gap <DURATION>] [--timeline] [--json]
+recount friction --compare <A_JSON> <B_JSON> [--json]
 ```
 
 Where a pact execution lost time: waits, coordination overhead, tool failures,
@@ -391,6 +392,17 @@ input's absence costs, and what was found on real fleets.
   wall-clock time only means something inside one.
 - `--timeline` adds each run's chronology: agents' first and last rows and every
   finding, in time order.
+- `--compare <A_JSON> <B_JSON>` reads no repository: it puts two saved
+  `recount friction --json` exports side by side on a fixed list of metric keys
+  (runs, findings, plan beads, merges and outcomes, closure coverage, tokens,
+  summed lease and transcript time per agent) and prints `a`, `b` and `b − a`
+  for each. A value either export could not state stays `null`, and so does its
+  delta. A file that is not a friction export, or two exports of different
+  `schema`, is an error. The JSON is
+  `{ "command": "friction-compare", "schema": 1, "a", "b", "a_window",
+  "b_window", "metrics": [ { "key", "a": { "value", "kind"? }, "b": { … },
+  "delta" } ] }`; `kind` is present on figure-valued keys. Changing the key
+  list is a schema change.
 
 The digest has up to eight sections: `FLEET EXECUTION` (per run: wall-clock,
 agents, observed agent-time, peak concurrency, completion order, critical path),
@@ -660,12 +672,17 @@ non-empty.
                    "paused_secs": <n|null>,      // silence ≥ --gap, or a declared pause, in between
                    "merge_lag_secs": <n|null>,   // first landing − close
                    "merge_lag": <figure|null>,   // kind follows the closure source
-                   "merge_count": 1 } ],         // > 1: see `remerge`
+                   "merge_count": 1,             // > 1: see `remerge`
+                   "outcome": "verified-merged" | "merged-unverified" | "closed-unmerged"
+                            | "abandoned" | "open",
+                   "outcome_why": "…" } ],       // the record that decided it
       "waves": [ { "wave": 2, "planned": 2, "seen": 2, "gates": [ … ],
                    "start": <rfc3339|null>, "end": <rfc3339|null>, "span_secs": <n|null>,
                    "gap_after_secs": <n|null> } ],  // negative: the waves overlapped
       "unplanned": [ "p-x" ],                    // empty without a plan
       "merges": 6,
+      "outcomes": { "verified-merged": 3, "merged-unverified": 1, "closed-unmerged": 0,
+                    "abandoned": 1, "open": 2 },
       "critical_path": [ { "bead": "p-d", "start": <rfc3339|null>,
                            "available": <rfc3339|null> }, … ],  // last available first
       "critical_path_note": "estimated: …" },
@@ -679,11 +696,32 @@ non-empty.
                 "tool_secs": 540,                // null without an attributed transcript
                 "waiting_tool_secs": 0, "unattributed_secs": 3100,
                 "tool_calls": 412, "failed_tool_calls": 7, "compactions": 1,
+                "time": { "tool": <figure>, "waiting_in_tool": <figure>,
+                          "unattributed": <figure>,   // estimated
+                          "turn_wall": <figure> },    // from turn_duration; absent without a transcript
                 "findings": 4 } ],
   "closure": { "tracker": "present" | "absent",  // .beads/interactions.jsonl
                "coverage": <figure>,             // ratio: tracker closes / beads in the plan snapshot
                "by_source": { "bead-closed": 2, "handoff": 0, "last-release": 2, "none": 3 },
                "note": <string|null> },          // how to make bd record closes
+  "tokens": { "requests": <figure>, "output_tokens": <figure>,
+              "input_tokens": <figure>,          // input + cache read + cache creation
+              "by_model": { "<model>": { "requests", "input", "output", "cache_read",
+                                         "cache_creation" } },
+              "by_agent": { "<agent>": { … } },  // a subagent never in its parent
+              "conflicts": [ "<message id>" ], "cross_transcript_duplicates": 0,
+              "usage_without_id": 0, "synthetic": 1 } | null,  // null without transcripts
+  "git": { "note": <string|null>,                // why git said nothing, else null
+           "shallow": false,
+           "commits": <figure>, "trailer_coverage": <figure>, "attempt_coverage": <figure>,
+           "file_overlap": <figure>, "concurrent_overlap": <figure>,
+           "retouch_rate": <figure>,             // proxy: candidates, never rework
+           "overlaps": [ { "path", "attempts": [ "agent/bead" ], "concurrent": true } ],
+           "retouch_candidates": [ { "path", "earlier", "later", "at", "sha" } ] },
+  "attempts": [ { "agent", "bead", "start", "end",
+                  "commits": <n|null>,            // null without git
+                  "files_written": <n|null>, "test_runs": <n|null>,  // null without a transcript
+                  "longest_quiet_secs": <n|null>, "quiet_calls": <n|null> } ],
   "summary": [ { "category": "waiting", "findings": 19, "occurrences": 19,
                  "measured_secs": 5820, "estimated_secs": 0,
                  "duration_unknown": 6 } ],       // NOT counted as zero above

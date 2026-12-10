@@ -23,9 +23,12 @@
 //! transcript, inferred and scored where it does not — and the transcript
 //! reading is [`crate::activity`]. This module only reasons over what they read.
 
+pub mod compare;
 pub mod figure;
 pub mod ledger;
 pub mod plan;
+pub mod progress;
+pub mod tokens;
 pub mod transcript;
 
 use std::collections::{BTreeMap, BTreeSet};
