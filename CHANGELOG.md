@@ -2,6 +2,19 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## 0.4.1 - 2026-12-10
+#### Features
+- (**friction**) use pact's recorded cause and report handoff field presence - (2f71d9d) - Clement Hussenot
+- (**friction**) prefer the rows pact records since phase 2 - (2fbd516) - Clement Hussenot
+#### Bug Fixes
+- (**friction**) phase 2 rows read as pact writes them, and a fixture that carries cause - (dd1aa21) - Clement Hussenot
+#### Documentation
+- (**friction**) no dispatch delay, a left row, and which pact writes the Phase 2 rows - (92c92d3) - Clement Hussenot
+#### Miscellaneous Chores
+- (**pact**) coordination log for the integration review - (e7a1996) - Clement Hussenot
+
+- - -
+
 ## 0.4.0 - 2026-12-10
 #### Features
 - (**friction**) phase 1 execution intelligence - (556fe70) - Clement Hussenot
