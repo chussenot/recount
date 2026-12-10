@@ -720,6 +720,13 @@ non-empty.
   "context": [ { "key": "fleet-state", "value": "paused", "from": …,
                  "until": <rfc3339|null>, "line": 26 } ],   // from `context` rows
   "context_in_force": { "fleet-state": "running" },
+  "policy": { "basis": "declared",             // what the orchestrator recorded, not what happened
+      "in_force": [ { "key": "policy.concurrency-cap" | "policy.dispatch-max"
+                             | "policy.merge-lag-max" | "policy.retry-max",
+                      "recorded": "20m" | null,  // the row's text; null: never set
+                      …<figure> } ],             // value: count or seconds, null when unset or unparseable;
+                                                 // kind observed, source context-row
+      "history": [ <context span>, … ] },        // every policy.* row, known key or not
   "agents": [ { "agent": "…", "events": 31, "first": …, "last": …,
                 "span_secs": 3720, "lease_held_secs": 1800, "lease_blocked_secs": 960,
                 "refusals": 3, "mail_sent": 1, "mail_received": 2, "notices_received": 40,

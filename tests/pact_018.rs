@@ -605,3 +605,94 @@ fn two_runs_of_one_plan_compare_with_every_number_carrying_its_evidence() {
         digest.stdout
     );
 }
+
+/// Phase 3: the policy in force, read from `context` rows. The 0.18 ledger
+/// declares none of the four keys, so every one is `null` with a limitation —
+/// an older ledger reads as "not set", never as zero.
+#[test]
+fn an_older_ledger_reports_every_policy_as_not_set() {
+    let f = fleet();
+    let (doc, _) = friction(&f, true);
+    let p = &doc["policy"];
+    assert_eq!(p["basis"], "declared");
+    let keys: Vec<&str> = p["in_force"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "policy.concurrency-cap",
+            "policy.dispatch-max",
+            "policy.merge-lag-max",
+            "policy.retry-max"
+        ]
+    );
+    for x in p["in_force"].as_array().unwrap() {
+        if x["recorded"].is_null() {
+            assert!(x["value"].is_null(), "{x}");
+            assert!(
+                x["limitations"][0].as_str().unwrap().starts_with("not set"),
+                "{x}"
+            );
+        }
+        assert_eq!(x["kind"], "observed");
+        assert_eq!(x["sources"], serde_json::json!(["context-row"]));
+    }
+    let (_, text) = friction(&f, false);
+    assert!(text.contains("  policy   "), "{text}");
+}
+
+/// Two cap changes in one run: the last value is in force, both rows are in
+/// the history with the line that set each, and a value that is not a number
+/// stays `null` with the text it recorded.
+#[test]
+fn policy_changes_keep_their_history_and_provenance() {
+    let f = fleet();
+    let path = f.repo().join(".pact/events.jsonl");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    let base = text.lines().count();
+    for (k, v) in [
+        ("policy.concurrency-cap", "2"),
+        ("policy.concurrency-cap", "4"),
+        ("policy.retry-max", "a few"),
+    ] {
+        text.push_str(&format!(
+            "{{\"at\":\"2026-12-30T00:00:0{}Z\",\"agent\":\"orch\",\"kind\":\"context\",\"context_key\":\"{k}\",\"context_value\":\"{v}\",\"pact_version\":\"0.21.0\"}}\n",
+            text.lines().count() - base
+        ));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (doc, _) = friction(&f, true);
+    let p = &doc["policy"];
+    let get = |k: &str| {
+        p["in_force"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["key"] == k)
+            .unwrap()
+            .clone()
+    };
+    let cap = get("policy.concurrency-cap");
+    assert_eq!(cap["value"], 4, "{cap}");
+    assert_eq!(cap["unit"], "count");
+    assert!(
+        cap["limitations"].to_string().contains("set 2 times"),
+        "{cap}"
+    );
+    let retry = get("policy.retry-max");
+    assert!(retry["value"].is_null());
+    assert_eq!(retry["recorded"], "a few");
+    let caps: Vec<&Value> = p["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|h| h["key"] == "policy.concurrency-cap")
+        .collect();
+    assert_eq!(caps.len(), 2);
+    assert_eq!(caps[0]["line"].as_u64().unwrap() as usize, base + 1);
+    assert!(!caps[0]["until"].is_null() && caps[1]["until"].is_null());
+}

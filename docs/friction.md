@@ -571,9 +571,8 @@ pact.
 
 ## What pact records since Phase 2, and what is still inferred
 
-pact's Phase 2 rows turn several inferences into recorded facts. No pact
-release writes them yet: 0.18.0 does not, and the first release after it will.
-recount tells them apart by the fields a row has, never by its `pact_version`,
+pact's Phase 2 rows turn several inferences into recorded facts. pact 0.19.0 is
+the first release that writes them; 0.18.0 does not. recount tells them apart by the fields a row has, never by its `pact_version`,
 because a development build between the two still stamps 0.18.0. It prefers
 each recorded row and falls back to its inference on a ledger written before
 it. On an older ledger the reports are unchanged, with two exceptions: a
@@ -608,6 +607,33 @@ Still inferred, and why:
 `harness_subagent` needs no schema change, only adoption. It appears on none of
 the 971 rows in pact's own ledger, the 242 written by 0.16 and 0.17 included, so
 every transcript of that history falls back to the inferred join.
+
+## The policy in force
+
+pact's Phase 3 reads four thresholds an orchestrator records with `pact context
+set`: `policy.concurrency-cap`, `policy.dispatch-max`, `policy.merge-lag-max` and
+`policy.retry-max`. `recount friction` reports them under `policy`, and the text
+report on one `policy` line.
+
+- **A declaration, not a measurement.** `basis` is `declared`. Each value is a
+  [figure](#figures-and-what-the-ledger-cannot-promise) of kind `observed` from
+  the `context-row` that set it, and its last limitation says it is "a declared
+  threshold, not a measure of whether the run kept to it". recount does not
+  compare a policy with what happened, recommend one, or rank anyone by it.
+- **Absent is `null`.** A key no row set has `value: null`, `recorded: null` and
+  the limitation `not set`, never a default and never zero. An older ledger,
+  written before Phase 3, reads that way for all four.
+- **Unparseable is `null` too**, with the recorded text kept in `recorded` and
+  the reason as a limitation. A count is a whole number; a duration takes pact's
+  `--ttl` units, and a bare number is seconds.
+- **Changes are history.** The value is the last one set; a key set more than
+  once says how many times, and `history` lists every `policy.*` row — keys pact
+  does not read included — with the interval it was in force and its ledger line.
+- **A trimmed ledger may have lost the first row.** Past pact's keep size, a
+  limitation says an earlier row may have set the key.
+
+The scope is the whole ledger, like `context_in_force`, not the `--since`
+window: a policy set before the window is still the one in force inside it.
 
 ## Limitations
 

@@ -64,6 +64,8 @@ pub struct Report {
     /// `pact context set` values over time, and those in force at the end.
     context: Vec<friction::ContextSpan>,
     context_in_force: BTreeMap<String, String>,
+    /// The `policy.*` thresholds declared for the run, each with its evidence.
+    policy: friction::policy::PolicyReport,
     agents: Vec<AgentRow>,
     /// How many beads have an observed close, and where the rest come from.
     closure: Closure,
@@ -470,6 +472,7 @@ pub(crate) fn analyse(
         runs,
         plan: plan_report,
         context_in_force: friction::context_in_force(&context),
+        policy: friction::policy::report(&context, ledger_all.line_count),
         context,
         closure,
         tokens: friction::tokens::account(&sessions_out),
@@ -886,6 +889,21 @@ fn digest(r: &Report, timeline: bool, w: &mut dyn Write) -> io::Result<()> {
             kv.join(" · ")
         )?;
     }
+    let set: Vec<String> = r
+        .policy
+        .in_force
+        .iter()
+        .filter_map(|p| p.recorded.as_ref().map(|v| format!("{}={v}", p.key)))
+        .collect();
+    writeln!(
+        w,
+        "  policy   {} (declared, not measured)",
+        if set.is_empty() {
+            "none declared: no policy.* context row".to_string()
+        } else {
+            set.join(" · ")
+        }
+    )?;
     if r.runs.is_empty() && r.sources.transcripts == 0 {
         writeln!(
             w,
