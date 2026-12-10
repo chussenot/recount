@@ -1,0 +1,399 @@
+//! Phase 0 acceptance: `recount friction --json` over the ledger pact 0.18.0
+//! wrote (`tests/fixtures4/pact-0.18/`), compared item by item with the
+//! hand-written `tests/fixtures4/truth.json`. Expectations come from that file
+//! and from `serde_json` alone — never from recount's own readers.
+
+mod common;
+
+use chrono::{DateTime, Utc};
+use common::Fixture;
+use serde_json::Value;
+
+const KINDS: &[&str] = &["observed", "derived", "estimated", "proxy"];
+const UNITS: &[&str] = &["seconds", "count", "ratio"];
+const SOURCES: &[&str] = &[
+    "ledger",
+    "merged-row",
+    "mutex-note",
+    "context-row",
+    "plan.json",
+    "bead-closed",
+    "handoff",
+    "last-release",
+    "read-receipt",
+    "transcript",
+    "estimated-gap",
+    "messages",
+];
+
+fn truth() -> Value {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures4/truth.json");
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+fn fleet() -> Fixture {
+    let f = Fixture::new();
+    for name in [
+        "events.jsonl",
+        "messages.jsonl",
+        "plan.json",
+        "read/a1.json",
+    ] {
+        f.file4(&format!(".pact/{name}"), &format!("pact-0.18/{name}"));
+    }
+    f.file4(
+        ".beads/interactions.jsonl",
+        "pact-0.18/beads/interactions.jsonl",
+    );
+    f
+}
+
+fn friction(f: &Fixture, json: bool) -> (Value, String) {
+    let mut args = vec!["friction", "--repo", ".", "--since", "100000h"];
+    if json {
+        args.insert(0, "--json");
+    }
+    let run = f.run(&args);
+    assert_eq!(run.code, 0, "stderr:\n{}", run.stderr);
+    if json {
+        (serde_json::from_str(&run.stdout).unwrap(), run.stderr)
+    } else {
+        (Value::Null, run.stdout)
+    }
+}
+
+fn ts(v: &Value) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(v.as_str().unwrap_or_else(|| panic!("not a time: {v}")))
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+fn bead<'a>(doc: &'a Value, id: &str) -> &'a Value {
+    doc["plan"]["beads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["bead"] == id)
+        .unwrap_or_else(|| panic!("no bead {id}"))
+}
+
+fn findings<'a>(doc: &'a Value, kind: &str) -> Vec<&'a Value> {
+    doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["kind"] == kind)
+        .collect()
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1.0
+}
+
+#[test]
+fn merges_and_verification_match_the_truth() {
+    let (doc, _) = friction(&fleet(), true);
+    let t = truth();
+    let v = &doc["runs"][0]["verification"];
+    let merges = v["merges"].as_array().unwrap();
+    for m in t["merges"].as_array().unwrap() {
+        let got = merges
+            .iter()
+            .find(|g| g["line"] == m["line"])
+            .unwrap_or_else(|| panic!("no merge on line {}", m["line"]));
+        assert_eq!(got["verdict"], m["verdict"]);
+        assert_eq!(got["branches"][0], m["branch"]);
+        assert_eq!(got["beads"][0], m["bead"]);
+        assert_eq!(ts(&got["at"]), ts(&m["at"]));
+        match m["verify_secs"].as_f64() {
+            Some(s) => assert_eq!(got["verify_secs"].as_f64(), Some(s)),
+            None => assert!(got["verify_secs"].is_null(), "line {}", m["line"]),
+        }
+        let b = bead(&doc, m["bead"].as_str().unwrap());
+        assert_eq!(b["merged_from"], "merged-row");
+        if m["landed"] == true {
+            assert_eq!(ts(&b["merged"]), ts(&m["at"]), "{}", m["bead"]);
+        } else {
+            assert!(b["merged"].is_null(), "{} did not land", m["bead"]);
+            assert_eq!(b["verdict"], m["verdict"]);
+        }
+    }
+    // The mutex note named fx-del; the merged row decided fx-eps.
+    assert!(bead(&doc, "fx-del")["merged"].is_null());
+    assert_eq!(v["verdicts"], t["verdict_counts"]);
+    let total = &v["verify_secs_total"];
+    assert!(
+        (total["value"].as_f64().unwrap() - t["verify_secs_total"].as_f64().unwrap()).abs() < 1e-9
+    );
+    assert_eq!(total["coverage"]["observed"], t["verify_secs_observed"]);
+    assert_eq!(findings(&doc, "unverified-landing").len(), 1);
+    assert_eq!(findings(&doc, "reverted-merge").len(), 1);
+    for k in ["unverified-landing", "reverted-merge"] {
+        let f = findings(&doc, k)[0];
+        assert_eq!(f["confidence"], "CONFIRMED");
+        assert_eq!(f["evidence_kind"], "observed");
+        assert_eq!(f["sources"], serde_json::json!(["merged-row"]));
+    }
+}
+
+#[test]
+fn hold_endings_match_the_truth() {
+    let (doc, _) = friction(&fleet(), true);
+    let t = truth();
+    let held = |agent: &str| {
+        doc["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["agent"] == agent)
+            .unwrap()["lease_held_secs"]
+            .as_f64()
+            .unwrap()
+    };
+    for h in t["holds"].as_array().unwrap() {
+        let agent = h["agent"].as_str().unwrap();
+        match h["ending"].as_str() {
+            Some("reclaimed") => {
+                let f = findings(&doc, "reclaimed-hold");
+                assert_eq!(f.len(), 1);
+                assert_eq!(f[0]["agent"], h["displaced"]);
+                assert_eq!(f[0]["counterpart"], h["by"]);
+                assert!(close(held(agent), h["secs"].as_f64().unwrap()));
+            }
+            Some("expired") => {
+                let f = findings(&doc, "expired-hold");
+                assert_eq!(f.len(), 1);
+                assert_eq!(f[0]["agent"], agent);
+                assert_eq!(ts(&f[0]["end"]), ts(&h["ended_at"]));
+                assert_eq!(
+                    f[0]["figures"]["hold"]["value"].as_f64(),
+                    h["secs"].as_f64()
+                );
+                assert_eq!(f[0]["figures"]["hold"]["kind"], "derived");
+                let noticed =
+                    (ts(&h["noticed_at"]) - ts(&h["ended_at"])).num_milliseconds() as f64 / 1000.0;
+                assert!(close(
+                    f[0]["figures"]["noticed_after"]["value"].as_f64().unwrap(),
+                    noticed
+                ));
+                assert_eq!(held(agent), h["secs"].as_f64().unwrap());
+            }
+            Some("released") => assert!(close(held(agent), h["secs"].as_f64().unwrap()), "{agent}"),
+            _ => {}
+        }
+    }
+    assert!(
+        findings(&doc, "displaced-hold").is_empty(),
+        "a reclaim is not a steal"
+    );
+    let r = &t["refusals"][0];
+    let w = findings(&doc, "abandoned-wait");
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0]["agent"], r["agent"]);
+    assert_eq!(w[0]["counterpart"], r["holder"]);
+    assert_eq!(
+        w[0]["figures"]["holder_remaining"]["value"].as_f64(),
+        r["holder_remaining_secs"].as_f64()
+    );
+}
+
+#[test]
+fn plan_context_and_closure_match_the_truth() {
+    let (doc, _) = friction(&fleet(), true);
+    let t = truth();
+    let mut planned: Vec<&str> = doc["plan"]["beads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["planned"] == true)
+        .map(|b| b["bead"].as_str().unwrap())
+        .collect();
+    planned.sort();
+    let want: Vec<&str> = t["plan"]["beads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b.as_str().unwrap())
+        .collect();
+    assert_eq!(planned, want);
+    assert_eq!(doc["plan"]["unplanned"], t["plan"]["unplanned"]);
+    let add = &t["plan"]["addition"];
+    let b = bead(&doc, add["bead"].as_str().unwrap());
+    assert_eq!(ts(&b["added"]), ts(&add["at"]));
+    assert_eq!(b["deps"], add["depends_on"]);
+
+    let ctx = doc["context"].as_array().unwrap();
+    let want = t["context"].as_array().unwrap();
+    assert_eq!(ctx.len(), want.len());
+    for (g, w) in ctx.iter().zip(want) {
+        assert_eq!(
+            (&g["key"], &g["value"], &g["line"]),
+            (&w["key"], &w["value"], &w["from_line"])
+        );
+        assert_eq!(g["until"].is_null(), w["until_line"].is_null());
+    }
+    assert_eq!(doc["context_in_force"], t["context_in_force"]);
+
+    for (id, c) in t["closure"].as_object().unwrap() {
+        let b = bead(&doc, id);
+        assert_eq!(b["closed_from"], c["closed_from"], "{id}");
+        match c["closed"].as_str() {
+            Some(_) => assert_eq!(ts(&b["closed"]), ts(&c["closed"]), "{id}"),
+            None => assert!(b["closed"].is_null(), "{id}"),
+        }
+        match c["handed_off"].as_str() {
+            Some(_) => assert_eq!(ts(&b["handed_off"]), ts(&c["handed_off"]), "{id}"),
+            None => assert!(b["handed_off"].is_null(), "{id}"),
+        }
+    }
+    let cov = &doc["closure"];
+    let want = &t["closure_coverage"];
+    assert_eq!(cov["coverage"]["coverage"]["observed"], want["observed"]);
+    assert_eq!(cov["coverage"]["coverage"]["eligible"], want["eligible"]);
+    assert_eq!(
+        cov["coverage"]["coverage"]["population"],
+        "beads in the plan snapshot"
+    );
+    assert_eq!(cov["by_source"], want["by_source"]);
+    assert_eq!(cov["tracker"], "present");
+    assert!(cov["note"].is_null(), "the tracker recorded closes");
+
+    for (id, m) in t["merge_lag"].as_object().unwrap() {
+        let fig = &bead(&doc, id)["merge_lag"];
+        match m["secs"].as_f64() {
+            None => assert!(fig.is_null(), "{id}"),
+            Some(s) => {
+                assert!(
+                    (fig["value"].as_f64().unwrap() - s).abs() < 0.002,
+                    "{id}: {fig}"
+                );
+                assert_eq!(fig["kind"], m["kind"], "{id}");
+                assert_eq!(fig["sources"], m["sources"], "{id}");
+            }
+        }
+    }
+    let r = &t["ready_to_first_observed_activity"]["fx-gam"];
+    let fig = &bead(&doc, "fx-gam")["ready_to_first_observed_activity"];
+    assert!((fig["value"].as_f64().unwrap() - r["secs"].as_f64().unwrap()).abs() < 0.002);
+    assert!(fig["limitations"][0]
+        .as_str()
+        .unwrap()
+        .contains("not its dispatch"));
+}
+
+/// Every figure in the document keeps the contract.
+fn walk<'a>(v: &'a Value, out: &mut Vec<&'a Value>) {
+    match v {
+        Value::Object(m) => {
+            if m.contains_key("value") && m.contains_key("unit") && m.contains_key("kind") {
+                out.push(v);
+            }
+            m.values().for_each(|x| walk(x, out));
+        }
+        Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn every_figure_keeps_the_evidence_contract() {
+    let (doc, _) = friction(&fleet(), true);
+    let mut figs = Vec::new();
+    walk(&doc, &mut figs);
+    assert!(figs.len() >= 8, "found {} figures", figs.len());
+    for f in figs {
+        for k in [
+            "value",
+            "unit",
+            "kind",
+            "sources",
+            "coverage",
+            "limitations",
+        ] {
+            assert!(f.get(k).is_some(), "{k} missing in {f}");
+        }
+        assert!(KINDS.contains(&f["kind"].as_str().unwrap()), "{f}");
+        assert!(UNITS.contains(&f["unit"].as_str().unwrap()), "{f}");
+        let s = f["sources"].as_array().unwrap();
+        assert!(!s.is_empty(), "{f}");
+        assert!(
+            s.iter().all(|s| SOURCES.contains(&s.as_str().unwrap())),
+            "{f}"
+        );
+        if !f["coverage"].is_null() {
+            assert!(
+                !f["coverage"]["population"].as_str().unwrap().is_empty(),
+                "{f}"
+            );
+        }
+        assert_ne!(f["value"], 0, "zero is suspicious for an unknown: {f}");
+    }
+    for f in doc["findings"].as_array().unwrap() {
+        assert!(KINDS.contains(&f["evidence_kind"].as_str().unwrap()), "{f}");
+        let s = f["sources"].as_array().unwrap();
+        assert!(
+            !s.is_empty() && s.iter().all(|s| SOURCES.contains(&s.as_str().unwrap())),
+            "{f}"
+        );
+    }
+    // No estimate is ever reported as an observed close.
+    for b in doc["plan"]["beads"].as_array().unwrap() {
+        if b["closed_from"] == "bead-closed" {
+            assert!(["fx-alp", "fx-gam"].contains(&b["bead"].as_str().unwrap()));
+        }
+    }
+    assert_eq!(doc["sources"]["retention"]["state"], truth()["retention"]);
+}
+
+#[test]
+fn the_words_say_no_more_than_the_records() {
+    let f = fleet();
+    let (doc, _) = friction(&f, true);
+    let (_, text) = friction(&f, false);
+    let all = format!("{doc}\n{text}").to_lowercase();
+    assert!(!all.contains("dispatch-delay") && !all.contains("dispatch_secs"));
+    assert!(!all.contains("truncation-confirmed"));
+    for claim in [
+        "work is correct",
+        "is correct",
+        "accepted",
+        "work is complete",
+        "verified correct",
+    ] {
+        assert!(!all.contains(claim), "output claims {claim:?}");
+    }
+    assert!(text.contains("the merge verification command did not pass or did not run for"));
+    let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+    for e in std::fs::read_dir(docs).unwrap() {
+        let p = e.unwrap().path();
+        let body = std::fs::read_to_string(&p)
+            .unwrap_or_default()
+            .to_lowercase();
+        for line in body.lines() {
+            assert!(
+                !(line.contains("verif")
+                    && (line.contains("is correct") || line.contains("work is complete"))),
+                "{}: {line}",
+                p.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_ledger_without_versions_says_what_it_cannot_know() {
+    let f = Fixture::new();
+    f.file4(".pact/events.jsonl", "synthetic-0.10/events.jsonl");
+    let (doc, _) = friction(&f, true);
+    let t = &truth()["synthetic-0.10"];
+    assert_eq!(doc["sources"]["retention"]["state"], t["retention"]);
+    let v = &doc["runs"][0]["verification"];
+    assert!(v["verdicts"].is_null() && v["merged_rows"]["value"].is_null());
+    let w = findings(&doc, "abandoned-wait");
+    assert!(w[0]["figures"]["holder_remaining"]["value"].is_null());
+    assert_eq!(
+        findings(&doc, "expired-hold")[0]["figures"]["hold"]["kind"],
+        "estimated"
+    );
+    assert_eq!(doc["closure"]["tracker"], "absent");
+}

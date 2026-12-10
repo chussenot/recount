@@ -72,7 +72,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::parse_ts;
 
 /// One ledger entry, reduced to the fields the join uses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     /// 1-based line number in `.pact/events.jsonl`.
     pub line: usize,
@@ -119,10 +119,45 @@ pub struct Event {
     /// `agent`, it still tells two worktrees apart when an orchestrator acts
     /// for its sub-agents under one identity.
     pub worktree: Option<String>,
+    // pact 0.18.0 fields. Each is `None` (or empty) on a row that does not
+    // carry it, which is every row an older pact wrote: absent, never zero.
+    /// `kind: "merged"`: `verified`, `landed-on-red`, `unverified`,
+    /// `reverted`, `revert-failed` or `already-up-to-date`.
+    pub verdict: Option<String>,
+    /// `kind: "merged"`: how long the `--verify` command ran.
+    pub verify_secs: Option<f64>,
+    /// `kind: "merged"`: each branch in the merge, with the bead pact resolved
+    /// for it when it could.
+    pub merged: Vec<MergedBranch>,
+    /// `kind: "merged"`: the commits the merge wrote on the target.
+    pub merge_commits: Vec<String>,
+    /// `kind: "reclaimed"`: the holder whose live lease a sweep took back.
+    pub displaced: Option<String>,
+    /// `kind: "expired"`: who collected the lapsed lock, when pact says.
+    pub collected_from: Option<String>,
+    /// `kind: "refused"`: the holder's remaining TTL at the refusal.
+    pub holder_remaining_secs: Option<i64>,
+    /// `kind: "context"`: the key and value `pact context set` recorded.
+    pub context_key: Option<String>,
+    pub context_value: Option<String>,
+    /// The commit the working tree was at when the row was written.
+    pub head: Option<String>,
+    /// The hash of the leased file's content at release.
+    pub content_hash: Option<String>,
+    /// The pact that wrote the row.
+    pub pact_version: Option<String>,
+}
+
+/// One branch of a `merged` row.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergedBranch {
+    pub branch: String,
+    #[serde(default)]
+    pub bead: Option<String>,
 }
 
 /// A whole ledger, plus what it cost to read.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Events {
     pub events: Vec<Event>,
     /// Lines that did not parse. Counted, never fatal.
@@ -207,9 +242,8 @@ pub fn read(path: &Path) -> Result<Events> {
 }
 
 /// The subset of the ledger row recount reads. Every other field pact writes
-/// — `scope`, `ttl_secs`, `head`, `pact_version`, `protocol_hash`,
-/// `content_hash`, `context_key`, `context_value`, `chain_hash`, and whatever
-/// the version after 0.11.0 adds — is dropped here by
+/// — `scope`, `protocol_hash`, `chain_hash`, and whatever the version after
+/// 0.18.0 adds — is dropped here by
 /// serde's default of ignoring unknown fields. That default IS the tolerance
 /// contract: a new pact field must never turn into a parse failure.
 #[derive(Deserialize)]
@@ -244,6 +278,30 @@ struct Row {
     bead: Option<String>,
     #[serde(default)]
     worktree: Option<String>,
+    #[serde(default)]
+    verdict: Option<String>,
+    #[serde(default)]
+    verify_secs: Option<f64>,
+    #[serde(default)]
+    merged: Vec<MergedBranch>,
+    #[serde(default)]
+    merge_commits: Vec<String>,
+    #[serde(default)]
+    displaced: Option<String>,
+    #[serde(default)]
+    collected_from: Option<String>,
+    #[serde(default)]
+    holder_remaining_secs: Option<i64>,
+    #[serde(default)]
+    context_key: Option<String>,
+    #[serde(default)]
+    context_value: Option<String>,
+    #[serde(default)]
+    head: Option<String>,
+    #[serde(default)]
+    content_hash: Option<String>,
+    #[serde(default)]
+    pact_version: Option<String>,
 }
 
 fn parse_line(raw: &str, line: usize) -> Result<Event> {
@@ -269,6 +327,18 @@ fn parse_line(raw: &str, line: usize) -> Result<Event> {
         ttl_secs: row.ttl_secs,
         bead: row.bead,
         worktree: row.worktree,
+        verdict: row.verdict,
+        verify_secs: row.verify_secs,
+        merged: row.merged,
+        merge_commits: row.merge_commits,
+        displaced: row.displaced,
+        collected_from: row.collected_from,
+        holder_remaining_secs: row.holder_remaining_secs,
+        context_key: row.context_key,
+        context_value: row.context_value,
+        head: row.head,
+        content_hash: row.content_hash,
+        pact_version: row.pact_version,
     })
 }
 
@@ -317,6 +387,69 @@ mod tests {
             Some("c"),
             "the field wins over the note"
         );
+    }
+
+    fn fixture(rel: &str) -> Events {
+        read(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures4")
+                .join(rel),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_pact_0_18_ledger_keeps_every_field_the_analysis_reads() {
+        let ev = fixture("pact-0.18/events.jsonl");
+        assert_eq!(
+            (ev.parse_failures, ev.line_count, ev.events.len()),
+            (0, 29, 29)
+        );
+        assert!(ev
+            .events
+            .iter()
+            .all(|e| e.pact_version.as_deref() == Some("0.18.0")));
+        let m = ev.line(12).unwrap();
+        assert_eq!(m.verdict.as_deref(), Some("verified"));
+        assert_eq!(m.verify_secs, Some(0.001));
+        assert_eq!(m.merged[0].branch, "wt/fx-alp");
+        assert_eq!(m.merged[0].bead.as_deref(), Some("fx-alp"));
+        assert_eq!(m.merge_commits.len(), 1);
+        assert_eq!(
+            ev.line(15).unwrap().merged[0].bead.as_deref(),
+            Some("fx-eps")
+        );
+        assert_eq!(
+            ev.line(20).unwrap().verify_secs,
+            None,
+            "unverified: absent, not zero"
+        );
+        assert!(ev.line(29).unwrap().merge_commits.is_empty(), "reverted");
+        assert_eq!(ev.line(25).unwrap().displaced.as_deref(), Some("s1"));
+        assert_eq!(ev.line(7).unwrap().holder_remaining_secs, Some(2700));
+        let c = ev.line(26).unwrap();
+        assert_eq!(
+            (c.context_key.as_deref(), c.context_value.as_deref()),
+            (Some("fleet-state"), Some("paused"))
+        );
+        let r = ev.line(5).unwrap();
+        assert!(r.head.is_some() && r.content_hash.is_some());
+        // pact 0.18 does not stamp who collected an expiry on this path.
+        assert_eq!(ev.line(23).unwrap().collected_from, None);
+    }
+
+    #[test]
+    fn a_pre_0_11_row_carries_none_of_the_0_18_fields() {
+        let ev = fixture("synthetic-0.10/events.jsonl");
+        assert_eq!(ev.parse_failures, 0);
+        for e in &ev.events {
+            assert_eq!(e.pact_version, None);
+            assert_eq!(e.verdict, None);
+            assert_eq!(e.holder_remaining_secs, None);
+            assert_eq!(e.ttl_secs, None);
+            assert!(e.merged.is_empty());
+        }
+        assert_eq!(ev.line(2).unwrap().holder.as_deref(), Some("old-a"));
     }
 
     /// This repo's own ledger. It grows while the fleet runs, so every

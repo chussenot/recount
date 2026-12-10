@@ -30,6 +30,9 @@ pub struct Wait {
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
     pub refusals: usize,
+    /// The holder's remaining TTL when the first refusal was written (pact
+    /// 0.18 `holder_remaining_secs`); `None` where the row does not say.
+    pub holder_remaining_secs: Option<i64>,
 }
 
 impl Wait {
@@ -73,6 +76,7 @@ pub fn waits(events: &[&Event]) -> (Vec<Wait>, Vec<Finding>) {
                     start: first.at,
                     end: e.at,
                     refusals: refusals.len(),
+                    holder_remaining_secs: first.holder_remaining_secs,
                 };
                 // Waiting on a lease it held itself, from another worktree:
                 // `self-refusal` (friction::plan) is the finding, not a wait
@@ -103,8 +107,15 @@ pub fn waits(events: &[&Event]) -> (Vec<Wait>, Vec<Finding>) {
             .collect();
         evidence.dedup();
         findings.push(Finding {
+            evidence_kind: None,
+            sources: Vec::new(),
             category: Category::Waiting,
             kind: "abandoned-wait",
+            figures: [(
+                "holder_remaining",
+                holder_remaining(first.holder_remaining_secs),
+            )]
+            .into(),
             agent: Some(waiter.clone()),
             attribution: "ledger".into(),
             counterpart: first.holder.clone(),
@@ -116,9 +127,15 @@ pub fn waits(events: &[&Event]) -> (Vec<Wait>, Vec<Finding>) {
             count: refusals.len(),
             confidence: Confidence::Possible,
             summary: format!(
-                "{waiter} was refused {path} {} time(s){} and never acquired it in the window",
+                "{waiter} was refused {path} {} time(s){}{} and never acquired it in the window",
                 refusals.len(),
-                held_by(first)
+                held_by(first),
+                first
+                    .holder_remaining_secs
+                    .map_or(String::new(), |r| format!(
+                        " with {} left on its lease",
+                        super::human(r)
+                    ))
             ),
             why: "the work that needed the path was either done without it, moved elsewhere, or \
                   abandoned; the ledger cannot say which"
@@ -132,6 +149,20 @@ pub fn waits(events: &[&Event]) -> (Vec<Wait>, Vec<Finding>) {
         });
     }
     (waits, findings)
+}
+
+/// How long the holder had left when a refusal was written: stated by the
+/// row (pact 0.18), `null` on rows that do not carry it.
+fn holder_remaining(secs: Option<i64>) -> super::figure::Figure {
+    super::figure::Figure::seconds(
+        secs.map(|s| s as f64),
+        super::figure::Kind::Observed,
+        &["ledger"],
+    )
+    .limited_if(
+        secs.is_none(),
+        "this refusal row does not record the holder's remaining time (pact before 0.18)",
+    )
 }
 
 fn held_by(e: &Event) -> String {
@@ -151,8 +182,15 @@ fn wait_finding(w: &Wait, refusals: &[&Event], acquired: &Event) -> Finding {
         format!("{} {}", kind(acquired), w.path),
     ));
     Finding {
+        evidence_kind: None,
+        sources: Vec::new(),
         category: Category::Waiting,
         kind: "lease-wait",
+        figures: [(
+            "holder_remaining",
+            holder_remaining(w.holder_remaining_secs),
+        )]
+        .into(),
         agent: Some(w.waiter.clone()),
         attribution: "ledger".into(),
         counterpart: w.holder.clone(),
@@ -164,7 +202,7 @@ fn wait_finding(w: &Wait, refusals: &[&Event], acquired: &Event) -> Finding {
         count: 1,
         confidence: Confidence::Confirmed,
         summary: format!(
-            "{} could not take {} for {} (refused {}×{}), then {} it",
+            "{} could not take {} for {} (refused {}×{}{}), then {} it",
             w.waiter,
             w.path,
             super::human(w.secs()),
@@ -172,6 +210,10 @@ fn wait_finding(w: &Wait, refusals: &[&Event], acquired: &Event) -> Finding {
             w.holder
                 .as_deref()
                 .map_or(String::new(), |h| format!(", held by {h}")),
+            w.holder_remaining_secs.map_or(String::new(), |r| format!(
+                " with {} left on its lease",
+                super::human(r)
+            )),
             if kind(acquired) == "stolen" {
                 "stole"
             } else {
@@ -193,6 +235,9 @@ fn wait_finding(w: &Wait, refusals: &[&Event], acquired: &Event) -> Finding {
 
 fn storm_finding(w: &Wait, refusals: &[&Event]) -> Finding {
     Finding {
+        evidence_kind: None,
+        sources: Vec::new(),
+        figures: BTreeMap::new(),
         category: Category::Coordination,
         kind: "retry-storm",
         agent: Some(w.waiter.clone()),
@@ -270,14 +315,65 @@ pub fn holds(events: &[&Event]) -> (BTreeMap<String, i64>, Vec<Finding>) {
             "released" => close(&mut open, path, e.at),
             "expired" => {
                 let from = open.get(path).map(|(_, f)| *f);
-                close(&mut open, path, e.at);
                 let claim = last_claim.remove(path);
+                // The hold ended when its TTL ran out, not when a sweep noticed.
+                let end = claim
+                    .and_then(|c| {
+                        Some(c.at + chrono::Duration::seconds(i64::try_from(c.ttl_secs?).ok()?))
+                    })
+                    .map_or(e.at, |t| t.min(e.at));
+                close(&mut open, path, end);
                 expiries.entry((e.agent.clone(), e.at)).or_default().push((
                     path.to_string(),
                     from,
                     claim,
                     *e,
                 ));
+            }
+            "reclaimed" => {
+                let victim = e
+                    .displaced
+                    .clone()
+                    .or_else(|| open.get(path).map(|(h, _)| h.clone()));
+                close(&mut open, path, e.at);
+                last_claim.remove(path);
+                findings.push(Finding {
+                    evidence_kind: None,
+                    sources: Vec::new(),
+                    figures: BTreeMap::new(),
+                    category: Category::Coordination,
+                    kind: "reclaimed-hold",
+                    agent: victim.clone(),
+                    attribution: "ledger".into(),
+                    counterpart: Some(e.agent.clone()),
+                    paths: vec![path.to_string()],
+                    start: e.at,
+                    end: None,
+                    measured_secs: None,
+                    estimated_secs: None,
+                    count: 1,
+                    confidence: Confidence::Confirmed,
+                    summary: format!(
+                        "{} reclaimed {path}{} with `pact lease sweep`: a recovery, not a steal",
+                        e.agent,
+                        victim
+                            .as_deref()
+                            .map_or(String::new(), |v| format!(" from {v}"))
+                    ),
+                    why:
+                        "the holder was gone or stopped, on pact's evidence or the caller's word; \
+                          its claim would otherwise have blocked the path until its TTL ran out"
+                            .into(),
+                    improvement:
+                        "release before exit (`pact lease release --all`) so nobody has to \
+                                  sweep"
+                            .into(),
+                    cause: Cause::AgentBehavior,
+                    evidence: vec![Evidence::ledger(
+                        e,
+                        e.detail.clone().unwrap_or_else(|| "reclaimed".into()),
+                    )],
+                });
             }
             "stolen" | "force-released" => {
                 let victim = open.get(path).map(|(h, _)| h.clone());
@@ -286,6 +382,9 @@ pub fn holds(events: &[&Event]) -> (BTreeMap<String, i64>, Vec<Finding>) {
                     open.insert(path.to_string(), (e.agent.clone(), e));
                 }
                 findings.push(Finding {
+                    evidence_kind: None,
+                    sources: Vec::new(),
+                    figures: BTreeMap::new(),
                     category: Category::Coordination,
                     kind: "displaced-hold",
                     agent: Some(e.agent.clone()),
@@ -390,8 +489,39 @@ pub fn holds(events: &[&Event]) -> (BTreeMap<String, i64>, Vec<Finding>) {
         }
         evidence.truncate(EVIDENCE_CAP);
         findings.push(Finding {
+            evidence_kind: None,
+            sources: Vec::new(),
             category: Category::Coordination,
             kind: "expired-hold",
+            figures: {
+                let ttl_known = claims
+                    .iter()
+                    .all(|(_, _, c, _)| c.is_some_and(|c| c.ttl_secs.is_some()));
+                let noticed = claims.iter().map(|(_, _, _, x)| x.at).max().unwrap_or(at);
+                let opened = claims.iter().filter_map(|(_, f, _, _)| f.map(|f| f.at)).min();
+                let kind = if ttl_known {
+                    super::figure::Kind::Derived
+                } else {
+                    super::figure::Kind::Estimated
+                };
+                let gap = |d: chrono::Duration| d.num_milliseconds() as f64 / 1000.0;
+                [
+                    (
+                        "hold",
+                        super::figure::Figure::seconds(opened.map(|o| gap(claim_end - o)), kind, &["ledger"])
+                            .limited_if(!ttl_known, "no TTL recorded: the hold is taken to end at the sweep that noticed it, which can be much later"),
+                    ),
+                    (
+                        "noticed_after",
+                        super::figure::Figure::seconds(
+                            ttl_known.then(|| gap(noticed - claim_end)),
+                            super::figure::Kind::Derived,
+                            &["ledger"],
+                        ),
+                    ),
+                ]
+                .into()
+            },
             agent: Some(holder.clone()),
             attribution: "ledger".into(),
             counterpart: None,
@@ -574,6 +704,9 @@ pub fn messages(
             });
         }
         out.push(Finding {
+            evidence_kind: None,
+            sources: Vec::new(),
+            figures: BTreeMap::new(),
             category: Category::Coordination,
             kind: if notice {
                 "notice-after-exit"
@@ -616,6 +749,9 @@ pub fn messages(
                     let secs = (at - m.at).num_seconds();
                     let blocker = m.subject.to_lowercase().contains("blocker");
                     out.push(Finding {
+                        evidence_kind: None,
+                        sources: Vec::new(),
+                        figures: BTreeMap::new(),
                         category: Category::Waiting,
                         kind: "slow-read",
                         agent: Some(to.clone()),
@@ -682,6 +818,9 @@ pub fn messages(
                         ));
                     }
                     out.push(Finding {
+                        evidence_kind: None,
+                        sources: Vec::new(),
+                        figures: BTreeMap::new(),
                         category: Category::Coordination,
                         kind: "unread-mail",
                         agent: Some(to.clone()),
@@ -731,6 +870,9 @@ pub fn messages(
     }
     for (from, ms) in pings {
         out.push(Finding {
+            evidence_kind: None,
+            sources: Vec::new(),
+            figures: BTreeMap::new(),
             category: Category::Coordination,
             kind: "status-ping",
             agent: Some(from.to_string()),
@@ -900,5 +1042,80 @@ mod tests {
         assert_eq!(f[1].cause, Cause::PactMechanism);
         assert_eq!(f[2].count, 2);
         assert_eq!(f[2].confidence, Confidence::Possible);
+    }
+
+    fn fixture(rel: &str) -> crate::pact_events::Events {
+        crate::pact_events::read(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures4")
+                .join(rel),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn each_hold_ending_of_a_0_18_ledger_is_its_own_outcome() {
+        let ev = fixture("pact-0.18/events.jsonl");
+        let refs: Vec<&Event> = ev.events.iter().collect();
+        let (held, f) = holds(&refs);
+        let one = |k: &str| {
+            let v: Vec<&Finding> = f.iter().filter(|f| f.kind == k).collect();
+            assert_eq!(v.len(), 1, "{k}: {v:#?}");
+            v[0]
+        };
+        let r = one("reclaimed-hold");
+        assert_eq!(r.agent.as_deref(), Some("s1"));
+        assert_eq!(r.counterpart.as_deref(), Some("orchestrator"));
+        assert!(
+            f.iter().all(|f| f.kind != "displaced-hold"),
+            "a reclaim is not a steal"
+        );
+        // The reclaimed hold is closed: s1 held for milliseconds, not to the end.
+        assert_eq!(held["s1"], 0);
+        let x = one("expired-hold");
+        let hold = &x.figures["hold"];
+        assert_eq!(
+            hold.value.as_ref().and_then(|v| v.as_f64()),
+            Some(1.0),
+            "the TTL, not the sweep"
+        );
+        assert_eq!(hold.kind, crate::friction::figure::Kind::Derived);
+        let noticed = x.figures["noticed_after"]
+            .value
+            .as_ref()
+            .unwrap()
+            .as_f64()
+            .unwrap();
+        assert!((31.0..33.0).contains(&noticed), "{noticed}");
+        assert_eq!(held["x1"], 1);
+        let (_, w) = waits(&refs);
+        let a = w.iter().find(|f| f.kind == "abandoned-wait").unwrap();
+        assert_eq!(
+            a.figures["holder_remaining"]
+                .value
+                .as_ref()
+                .unwrap()
+                .as_f64(),
+            Some(2700.0)
+        );
+    }
+
+    #[test]
+    fn a_pre_0_11_expiry_and_refusal_say_what_they_do_not_know() {
+        let ev = fixture("synthetic-0.10/events.jsonl");
+        let refs: Vec<&Event> = ev.events.iter().collect();
+        let (_, f) = holds(&refs);
+        let x = f.iter().find(|f| f.kind == "expired-hold").unwrap();
+        assert_eq!(
+            x.figures["hold"].kind,
+            crate::friction::figure::Kind::Estimated
+        );
+        assert!(x.figures["noticed_after"].value.is_none());
+        let (_, w) = waits(&refs);
+        let a = w.iter().find(|f| f.kind == "abandoned-wait").unwrap();
+        assert!(
+            a.figures["holder_remaining"].value.is_none(),
+            "null, not zero"
+        );
     }
 }

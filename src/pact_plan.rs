@@ -15,10 +15,12 @@
 //! unreadable or malformed one is `None` too, with the reason, because a plan
 //! is context for `friction`, never a precondition.
 //!
-//! The plan is what was intended when it was written (`at`). Beads created
-//! after it — the follow-ups a review spawns — are absent from it by
-//! construction, and `friction` reports them as unplanned rather than
-//! treating their absence as an error.
+//! The plan is what was intended when it was written (`at`). pact 0.18 also
+//! records beads added later with `pact plan add` in `additions` (`bead`,
+//! `from`, `depends_on`, `at`): each is planned work from its own `at`, and its
+//! `depends_on` are merged into `edges` here, so every reader sees one graph.
+//! Beads created any other way are absent by construction, and `friction`
+//! reports them as unplanned rather than treating their absence as an error.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -42,6 +44,25 @@ pub struct Plan {
     pub waves: BTreeMap<String, u32>,
     /// The gate (review) beads.
     pub gates: BTreeSet<String>,
+    /// Beads `pact plan add` recorded after the plan was written.
+    pub additions: Vec<Addition>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Addition {
+    pub bead: String,
+    /// The bead (usually a gate) that filed it.
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default, deserialize_with = "ts")]
+    pub at: Option<DateTime<Utc>>,
+}
+
+fn ts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<DateTime<Utc>>, D::Error> {
+    let s: Option<String> = Option::deserialize(d)?;
+    Ok(s.as_deref().and_then(|s| parse_ts(s).ok()))
 }
 
 impl Plan {
@@ -53,6 +74,7 @@ impl Plan {
             out.extend(deps.iter().map(String::as_str));
         }
         out.extend(self.gates.iter().map(String::as_str));
+        out.extend(self.additions.iter().map(|a| a.bead.as_str()));
         out
     }
 
@@ -79,6 +101,8 @@ struct Raw {
     waves: BTreeMap<String, u32>,
     #[serde(default)]
     gates: Vec<String>,
+    #[serde(default)]
+    additions: Vec<Addition>,
 }
 
 pub fn read(path: &Path) -> Read {
@@ -95,9 +119,19 @@ pub fn parse(text: &str) -> Read {
         Ok(r) => r,
         Err(e) => return Read::Unreadable(e.to_string()),
     };
+    let mut edges = raw.edges;
+    for a in &raw.additions {
+        let deps = edges.entry(a.bead.clone()).or_default();
+        for d in &a.depends_on {
+            if !deps.contains(d) {
+                deps.push(d.clone());
+            }
+        }
+    }
     Read::Present(Plan {
         at: raw.at.as_deref().and_then(|s| parse_ts(s).ok()),
-        edges: raw.edges,
+        edges,
+        additions: raw.additions,
         waves: raw.waves,
         gates: raw.gates.into_iter().collect(),
     })
@@ -121,6 +155,19 @@ mod tests {
         assert!(p.at.is_some());
         assert!(matches!(parse(r#"{"waves":{"a":1}}"#), Read::Present(_)));
         assert!(matches!(parse("not json"), Read::Unreadable(_)));
+    }
+
+    #[test]
+    fn an_addition_is_planned_with_its_own_edges() {
+        let Read::Present(p) = parse(
+            r#"{"edges":{"g":["a"]},"additions":[{"bead":"n","from":"g","depends_on":["a"],"at":"2026-12-10T00:22:08Z"}]}"#,
+        ) else {
+            panic!("plan did not parse")
+        };
+        assert!(p.beads().contains("n"));
+        assert_eq!(p.deps("n"), ["a".to_string()]);
+        assert_eq!(p.additions[0].from.as_deref(), Some("g"));
+        assert!(p.additions[0].at.is_some());
     }
 
     #[test]

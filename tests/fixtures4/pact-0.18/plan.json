@@ -1,0 +1,37 @@
+{
+  "at": "2026-12-10T00:22:08.573596896+00:00",
+  "edges": {
+    "fx-alp": [],
+    "fx-bet": [],
+    "fx-del": [],
+    "fx-eps": [],
+    "fx-gam": [
+      "fx-alp"
+    ],
+    "fx-gat": [
+      "fx-alp",
+      "fx-bet"
+    ]
+  },
+  "waves": {
+    "fx-alp": 1,
+    "fx-bet": 1,
+    "fx-del": 1,
+    "fx-eps": 1,
+    "fx-gam": 2,
+    "fx-gat": 2
+  },
+  "gates": [
+    "fx-gat"
+  ],
+  "additions": [
+    {
+      "bead": "fx-add",
+      "from": "fx-gat",
+      "depends_on": [
+        "fx-gam"
+      ],
+      "at": "2026-12-10T00:22:08.836255495+00:00"
+    }
+  ]
+}

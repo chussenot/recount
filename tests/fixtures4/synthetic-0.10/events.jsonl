@@ -1,0 +1,3 @@
+{"at":"2026-12-10T09:00:00Z","agent":"old-a","kind":"acquired","path":"src/old.rs","detail":"hold without a recorded ttl"}
+{"at":"2026-12-10T09:01:00Z","agent":"old-b","kind":"refused","path":"src/old.rs","detail":"held by old-a on branch wt/old (44m0s left)"}
+{"at":"2026-12-10T09:50:00Z","agent":"old-a","kind":"expired","path":"src/old.rs","detail":"lease lapsed, lock collected"}

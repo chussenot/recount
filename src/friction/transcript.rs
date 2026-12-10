@@ -128,6 +128,9 @@ pub fn timing(a: &Activity, gap_secs: i64) -> Timing {
 
 fn base(s: &Session, category: Category, kind: &'static str, start: DateTime<Utc>) -> Finding {
     Finding {
+        evidence_kind: None,
+        sources: Vec::new(),
+        figures: BTreeMap::new(),
         category,
         kind,
         agent: Some(s.agent.clone()),

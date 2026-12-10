@@ -129,6 +129,21 @@ ledger's worktrees are still alive.
   transcript was keyed, inferred or unattributed. Its own limits, a denial
   never observed and transcript detectors that read Claude Code only, are in
   [friction.md](friction.md#limitations).
+- **A close is observed only when bd recorded it.** bd writes
+  `.beads/interactions.jsonl` only with its audit trail on
+  (`BD_AUDIT_ENABLED=1` or `bd config set audit.enabled true`), and turning it
+  on afterwards recovers nothing. Without it every close is a handoff or a last
+  release, both estimates, and `friction`'s closure coverage says how many.
+- **No ledger can prove its own history is whole.** pact trims past 5000 lines
+  without a marker, so a versioned ledger is reported as `bounded-retention` and
+  an unversioned one as `completeness-unknown`; a trim is never claimed.
+- **Nothing records when an agent was dispatched or when it left.** The first
+  and last ledger rows bound what was observed; `friction` names the interval
+  from a bead being ready to its first row, and does not call it a dispatch
+  delay.
+- **A passing merge verification is only that.** A `verified` verdict says the
+  command given to `pact merge --verify` passed on the merged result. It is not
+  a statement about the work.
 
 ## See also
 

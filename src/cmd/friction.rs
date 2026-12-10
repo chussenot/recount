@@ -32,6 +32,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 
 use crate::activity;
+use crate::beads_log;
 use crate::cli::FrictionArgs;
 use crate::cmd::sessions;
 use crate::cmd::EXIT_OK;
@@ -59,7 +60,12 @@ pub struct Report {
     /// Beads, waves and the plan's critical path; `null` when no row names a
     /// bead and no plan was read.
     plan: Option<friction::plan::PlanReport>,
+    /// `pact context set` values over time, and those in force at the end.
+    context: Vec<friction::ContextSpan>,
+    context_in_force: BTreeMap<String, String>,
     agents: Vec<AgentRow>,
+    /// How many beads have an observed close, and where the rest come from.
+    closure: Closure,
     summary: Vec<CategorySummary>,
     findings: Vec<Finding>,
     recommendations: Vec<Recommendation>,
@@ -73,6 +79,8 @@ struct Sources {
     events: usize,
     events_in_window: usize,
     event_parse_failures: usize,
+    /// Whether the ledger can be assumed to hold its whole history.
+    retention: friction::figure::Retention,
     messages_path: PathBuf,
     messages_present: bool,
     messages_in_window: usize,
@@ -109,6 +117,70 @@ struct AgentRow {
     failed_tool_calls: Option<usize>,
     compactions: Option<usize>,
     findings: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct Closure {
+    /// `present` when `.beads/interactions.jsonl` was read, else `absent`.
+    tracker: &'static str,
+    /// Beads with a `bead-closed` source out of the population it names.
+    coverage: friction::figure::Figure,
+    /// Closure source → beads, over the same population (`none`: no evidence).
+    by_source: BTreeMap<&'static str, usize>,
+    /// What would raise the coverage, when the tracker recorded no close.
+    note: Option<&'static str>,
+}
+
+const BD_AUDIT_NOTE: &str = "bd records closes in .beads/interactions.jsonl only when BD_AUDIT_ENABLED=1 is set in the environment bd runs in (or `bd config set audit.enabled true`), before the work; enabling it afterwards recovers nothing";
+
+fn closure(
+    plan: Option<&friction::plan::PlanReport>,
+    tracker_present: bool,
+    closes: usize,
+) -> Closure {
+    let beads: Vec<&friction::plan::BeadRow> =
+        plan.map(|p| p.beads.iter().collect()).unwrap_or_default();
+    let planned = beads.iter().any(|b| b.planned);
+    let pop: Vec<&&friction::plan::BeadRow> =
+        beads.iter().filter(|b| b.planned || !planned).collect();
+    let mut by_source: BTreeMap<&'static str, usize> =
+        ["bead-closed", "handoff", "last-release", "none"]
+            .into_iter()
+            .map(|k| (k, 0))
+            .collect();
+    for b in &pop {
+        *by_source
+            .entry(b.closed_from.unwrap_or("none"))
+            .or_default() += 1;
+    }
+    let observed = by_source["bead-closed"];
+    let population = if planned {
+        "beads in the plan snapshot"
+    } else {
+        "beads named in the ledger (no plan snapshot)"
+    };
+    let mut sources = vec!["bead-closed"];
+    if planned {
+        sources.push("plan.json");
+    } else {
+        sources.push("ledger");
+    }
+    let coverage = friction::figure::Figure::ratio(
+        (!pop.is_empty()).then(|| observed as f64 / pop.len() as f64),
+        friction::figure::Kind::Derived,
+        &sources,
+    )
+    .covering(observed, pop.len(), population)
+    .limited_if(
+        observed < pop.len(),
+        "a bead without a tracker close is dated by its handoff or last release, both estimates, or not at all",
+    );
+    Closure {
+        tracker: if tracker_present { "present" } else { "absent" },
+        coverage,
+        by_source,
+        note: (closes == 0).then_some(BD_AUDIT_NOTE),
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -252,9 +324,26 @@ pub(crate) fn analyse(
         findings.extend(transcript::session(s));
     }
     findings.extend(transcript::across(&sessions_out));
-    let plan_report = friction::plan::analyse(&in_window, &msgs, plan, args.gap.num_seconds());
+    let tracker = beads_log::read(&beads_log::interactions_path(repo));
+    let context = friction::context(&ledger_all.events);
+    let window_end = in_window
+        .iter()
+        .map(|e| e.at)
+        .max()
+        .unwrap_or_else(Utc::now);
+    let declared = friction::declared_pauses(&context, window_end);
+    let plan_report = friction::plan::analyse(
+        &in_window,
+        &msgs,
+        plan,
+        args.gap.num_seconds(),
+        &tracker.closed,
+        &declared,
+    );
+    let closure = closure(plan_report.as_ref(), tracker.present, tracker.closed.len());
     findings.extend(friction::plan::findings(plan_report.as_ref(), &in_window));
     let mut findings = friction::corroborate(findings);
+    friction::label(&mut findings);
     let runs = friction::runs(&in_window, args.gap.num_seconds(), &waits);
 
     let agents = agent_rows(
@@ -291,6 +380,7 @@ pub(crate) fn analyse(
             events: ledger_all.events.len(),
             events_in_window: in_window.len(),
             event_parse_failures: ledger_all.parse_failures,
+            retention: friction::figure::retention(&ledger_all.events, ledger_all.line_count),
             messages_path,
             messages_present: store.present,
             messages_in_window: msgs.len(),
@@ -305,6 +395,9 @@ pub(crate) fn analyse(
         recommendations: recommend(&findings),
         runs,
         plan: plan_report,
+        context_in_force: friction::context_in_force(&context),
+        context,
+        closure,
         agents,
         findings,
         unknowable: UNKNOWABLE
@@ -483,7 +576,7 @@ fn spread<'a>(
 }
 
 fn plan_digest(p: &friction::plan::PlanReport, w: &mut dyn Write) -> io::Result<()> {
-    use friction::plan::{DISPATCH_MIN_SECS, MERGE_LAG_MIN_SECS};
+    use friction::plan::{MERGE_LAG_MIN_SECS, READY_MIN_SECS};
     let seen = p.beads.iter().filter(|b| b.start.is_some()).count();
     let planned = p.beads.iter().filter(|b| b.planned).count();
     let source = match (p.source, p.plan_at) {
@@ -536,31 +629,31 @@ fn plan_digest(p: &friction::plan::PlanReport, w: &mut dyn Write) -> io::Result<
             .collect();
         writeln!(w, "  longest lease windows (first row → close; a lower bound on the work when leases are taken late): {}", top.join(" · "))?;
     }
-    let handoff = p
-        .beads
-        .iter()
-        .filter(|b| b.closed_from == Some("handoff"))
-        .count();
-    let approx = p
-        .beads
-        .iter()
-        .filter(|b| b.closed_from == Some("last-release"))
-        .count();
-    writeln!(
-        w,
-        "  close times: {handoff} from handoff messages, {approx} approximated by the last release"
-    )?;
-    let dispatch = spread(
+    let n = |src: &str| {
         p.beads
             .iter()
-            .filter_map(|b| Some((b.bead.as_str(), b.dispatch_secs?))),
-        DISPATCH_MIN_SECS,
+            .filter(|b| b.closed_from == Some(src))
+            .count()
+    };
+    writeln!(
+        w,
+        "  close times: {} from the tracker (bead-closed), {} estimated from a handoff, {} estimated from the last release, {} with no closure evidence",
+        n("bead-closed"),
+        n("handoff"),
+        n("last-release"),
+        p.beads.iter().filter(|b| b.closed_from.is_none()).count()
+    )?;
+    let ready = spread(
+        p.beads
+            .iter()
+            .filter_map(|b| Some((b.bead.as_str(), b.ready_to_first_activity_secs?))),
+        READY_MIN_SECS,
     );
-    if let Some((n, med, max, bead)) = dispatch {
+    if let Some((n, med, max, bead)) = ready {
         writeln!(
             w,
-            "  dispatch delay ≥ {}: {n} bead(s), median {}, longest {} ({bead}) — estimated",
-            friction::human(DISPATCH_MIN_SECS),
+            "  ready to first observed activity ≥ {}: {n} bead(s), median {}, longest {} ({bead}) — not a dispatch delay; each bead's figure says derived or estimated",
+            friction::human(READY_MIN_SECS),
             friction::human(med),
             friction::human(max)
         )?;
@@ -574,7 +667,7 @@ fn plan_digest(p: &friction::plan::PlanReport, w: &mut dyn Write) -> io::Result<
     if let Some((n, med, max, bead)) = lag {
         writeln!(
             w,
-            "  merge lag ≥ {}: {n} bead(s), median {}, longest {} ({bead}) — measured",
+            "  merge lag ≥ {}: {n} bead(s), median {}, longest {} ({bead}) — from the close; estimated where the close is",
             friction::human(MERGE_LAG_MIN_SECS),
             friction::human(med),
             friction::human(max)
@@ -626,6 +719,27 @@ fn digest(r: &Report, timeline: bool, w: &mut dyn Write) -> io::Result<()> {
         s.transcripts_inferred,
         s.transcripts_unattributed
     )?;
+    writeln!(
+        w,
+        "  ledger   {} · {} lines (pact keeps the last {} once past {}): {}",
+        s.retention.state,
+        s.retention.line_count,
+        s.retention.keep_lines,
+        s.retention.max_lines,
+        s.retention.note
+    )?;
+    if !r.context_in_force.is_empty() {
+        let kv: Vec<String> = r
+            .context_in_force
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        writeln!(
+            w,
+            "  context  {} (in force at the end of the ledger)",
+            kv.join(" · ")
+        )?;
+    }
     if r.runs.is_empty() && r.sources.transcripts == 0 {
         writeln!(
             w,
@@ -669,6 +783,37 @@ fn digest(r: &Report, timeline: bool, w: &mut dyn Write) -> io::Result<()> {
             run.critical_path.status,
             run.critical_path.chain.join(" ← ")
         )?;
+        let v = &run.verification;
+        match &v.verdicts {
+            Some(by) => {
+                let counts: Vec<String> = by.iter().map(|(k, n)| format!("{n} {k}")).collect();
+                let unverified: Vec<String> = v
+                    .merges
+                    .iter()
+                    .filter(|m| m.verdict.as_deref() != Some("verified"))
+                    .map(|m| format!("{} {}", m.branches.join(" "), m.verdict.as_deref().unwrap_or("unstated")))
+                    .collect();
+                writeln!(
+                    w,
+                    "         merges: {} (merged rows) · verify time {}{}",
+                    counts.join(", "),
+                    v.verify_secs_total
+                        .value
+                        .as_ref()
+                        .map_or_else(|| "unknown".to_string(), |s| format!("{s}s")),
+                    if unverified.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · the merge verification command did not pass or did not run for: {}", unverified.join(", "))
+                    }
+                )?;
+            }
+            None if v.merged_rows.coverage.as_ref().is_some_and(|c| c.eligible > 0) => writeln!(
+                w,
+                "         merges: verification unknown — no merged rows, merges known from mutex notes only"
+            )?,
+            None => {}
+        }
     }
     if !r.runs.is_empty() {
         writeln!(
@@ -681,6 +826,22 @@ fn digest(r: &Report, timeline: bool, w: &mut dyn Write) -> io::Result<()> {
     }
 
     writeln!(w, "\nFRICTION SUMMARY")?;
+    let c = &r.closure;
+    if let Some(cov) = &c.coverage.coverage {
+        writeln!(
+            w,
+            "  closure       {} of {} {} closed in the tracker · {} handoff (estimated) · {} last release (estimated) · {} no evidence",
+            cov.observed,
+            cov.eligible,
+            cov.population,
+            c.by_source["handoff"],
+            c.by_source["last-release"],
+            c.by_source["none"]
+        )?;
+        if let Some(note) = c.note {
+            writeln!(w, "                {note}")?;
+        }
+    }
     if r.summary.is_empty() {
         writeln!(w, "  no friction findings")?;
     }

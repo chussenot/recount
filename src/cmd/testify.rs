@@ -1312,6 +1312,7 @@ mod tests {
             ttl_secs: None,
             bead: None,
             worktree: None,
+            ..Default::default()
         };
         assert_eq!(bead(&e), Some("recount-1cw.9"));
         assert_eq!(

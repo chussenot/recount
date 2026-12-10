@@ -8,7 +8,7 @@
 - tool calls that failed and were retried
 - work that was done twice
 - reading that was repeated after context was lost
-- beads dispatched or merged long after they could have been, and work the
+- beads first seen or merged long after they could have been, and work the
   plan never contained
 
 Every finding carries the ledger lines, message lines or transcript lines it was
@@ -29,9 +29,10 @@ how the analysis reasons, what it found on real fleets, and what it cannot see.
 
 | Input | Gives | When it is absent |
 |---|---|---|
-| `.pact/events.jsonl` | runs, lease holds and waits, refusals, expiries, steals; from pact 0.12+, the bead and worktree each row was written for | no fleet section: runs, waits and messages cannot be analysed; transcript findings still are |
-| `.pact/messages.jsonl` | mail, watch notices, who was written to after they stopped; handoffs, which date a bead's close and name the bead it unblocked | no message findings, and `sources` says the store was not there |
-| `.pact/plan.json` | dependency edges, waves, gates, and so which beads were unplanned | beads still come from the ledger and the handoff threads, without waves or unplanned work; `sources.plan` says `absent`, or `unreadable: <reason>` |
+| `.pact/events.jsonl` | runs, lease holds and waits, refusals, expiries, steals; from pact 0.12+, the bead and worktree each row was written for; from pact 0.18, `merged` rows (verdict, verify time, branches and beads), `reclaimed` rows, the holder's remaining time on a refusal, and `context` rows | no fleet section: runs, waits and messages cannot be analysed; transcript findings still are |
+| `.pact/messages.jsonl` | mail, watch notices, who was written to after they stopped; handoffs, which name the bead they unblock and stand in for a close the tracker did not record | no message findings, and `sources` says the store was not there |
+| `.pact/plan.json` | dependency edges, waves, gates, and beads added later with `pact plan add` (`additions`), and so which beads were unplanned | beads still come from the ledger and the handoff threads, without waves or unplanned work; `sources.plan` says `absent`, or `unreadable: <reason>` |
+| `.beads/interactions.jsonl` | when bd closed each bead (`status → closed`, last one wins) | every close is an estimate (a handoff or the last release) or unknown; `closure.tracker` says `absent` and the report says how to turn bd's audit trail on |
 | `.pact/read/<agent>.json` | when a message was read, or that it was not | every read status is **unknown**, never "unread" |
 | transcripts under the repo's session directories | tool calls with call and result times, errors, compactions, permission decisions | the agent's tool time and unattributed time are `null`, not zero |
 
@@ -117,8 +118,10 @@ real Claude Code transcript of recount's own development, not by these runs.
 **What can be measured today.** Lease waits, hold time, retry storms, expired and
 displaced holds, deliveries after a recipient's last activity, read latency
 (with receipts), tool failures, retries, build loops, permission denials,
-compactions, and re-reads. Where rows carry `bead`: merge lag, repeated merges
-and lease windows, with dispatch delay estimated.
+compactions, and re-reads. Where rows carry `bead`: merge lag, repeated merges,
+lease windows, and the interval from a bead being ready to its first observed
+activity. From pact 0.18: merge verdicts and verification time, reclaimed holds,
+and the context the run was under.
 
 **What would need instrumentation.** See [What pact would need to
 record](#what-pact-would-need-to-record).
@@ -147,6 +150,27 @@ millrace and quern show the same pattern at larger scale. In millrace, 270 of
 369 deliveries (267 watch notices and 3 mail) reached recipients after their last
 recorded activity. In quern it was 210 of 244.
 
+## Figures, and what the ledger cannot promise
+
+A number a reader could act on is a **figure**: `value` (`null` when unknown,
+never zero), `unit` (`seconds`, `count` or `ratio`), `kind` (`observed` — stated
+by a source; `derived` — calculated from observed facts; `estimated` — at least
+one input inferred; `proxy`), `sources` (every source it depends on:
+`ledger`, `merged-row`, `mutex-note`, `context-row`, `plan.json`,
+`bead-closed`, `handoff`, `last-release`, `read-receipt`, `transcript`,
+`estimated-gap`, and `messages` for the message findings), `coverage`
+(`observed` of `eligible`, and the `population` in words; `null` for a figure
+about one item) and `limitations`. A figure takes the weakest kind among its
+inputs. Each finding carries `evidence_kind` and `sources` the same way (its
+`kind` field names the detector), and some carry named `figures`, such as a
+lease wait's `holder_remaining`. "Measured" in `measured_secs` is `derived`.
+
+pact trims its ledger: past 5000 lines it keeps the last 4000 and marks
+nothing. `sources.retention` says `bounded-retention` when the rows carry a
+pact version, so the policy applies and earlier history may be gone, and
+`completeness-unknown` when they do not. Nothing in a ledger proves a trim
+happened, so recount never reports one.
+
 ## Time: measured, estimated, unknown
 
 Three kinds of duration, never mixed:
@@ -157,14 +181,15 @@ Three kinds of duration, never mixed:
     `tool_use_id`).
   - A send and its read receipt.
 - **Estimated**: one end is an inference, and the finding's summary says which.
-  There are two cases today. The first is a bead's dispatch delay, whose
-  "ready" end is when its dependencies became *available*, an inference from
-  handoffs and merges ([Beads, waves and the plan](#beads-waves-and-the-plan)).
+  The first case is a bead interval whose end is a close the tracker did not
+  record: a handoff or a last release stands in for it, so the merge lag or
+  the ready-to-first-activity interval built on it is estimated
+  ([Beads, waves and the plan](#beads-waves-and-the-plan)).
   The second is an expired lease's dead time. It runs from the holder's
   last own ledger row, a lower bound on when it stopped, to the claim's real end:
   the last acquire or renew plus its `ttl_secs`. pact writes the `expired` row
   when someone sweeps it, which can be hours later, so the row's own time is
-  used only when no TTL was recorded.
+  used only when no TTL was recorded; the finding keeps it as `noticed_after`.
 - **Unknown**: everything else, reported as `null` and counted in the summary's
   `duration_unknown`, never added as zero.
 
@@ -245,11 +270,23 @@ time *means*:
   the bead's *lease window*, reported as its span. That is a lower bound on the
   work when leases are taken late, as orchestrators that lease only to commit
   do, and says nothing about the work when leases are held for a whole lane.
-- **closed**: its first `handoff` message, which pact writes when the bead is
-  closed in bd. A bead with no dependents writes none, so its last release
-  stands in, and `closed_from` says which (`handoff` or `last-release`).
-- **merged**: the first acquire of the merge mutex (`.pact/internal/merge-to-*`)
-  whose note, `merging <branch>… into <target>`, names the bead's branch. A
+- **closed**: when bd closed it, read from `.beads/interactions.jsonl`
+  (`closed_from: bead-closed`, observed). bd writes that file only when its
+  audit trail is on (`BD_AUDIT_ENABLED=1`, or `bd config set audit.enabled
+  true`, before the work), so this is often absent. Then the bead's first
+  `handoff` stands in (`handoff`), else its last release (`last-release`), both
+  estimates, else nothing (`null`). A handoff is not a close: pact sends one
+  optionally, for beads with dependents, before, after or without `bd close`.
+  The first handoff is kept in `handed_off` whatever dates the close. The
+  report's summary carries `closure`: beads closed in the tracker out of beads
+  in the plan snapshot, with the count from each other source beside it.
+- **merged**: the `merged` row (pact 0.18) that names the bead or its branch and
+  whose verdict is a landing (`merged_from: merged-row`). The row names the bead
+  pact resolved, and decides when the mutex note says otherwise. A `reverted` or
+  `revert-failed` verdict is not a landing: the bead keeps the verdict and no
+  `merged`. On older ledgers: the first acquire of the merge mutex
+  (`.pact/internal/merge-to-*`) whose note, `merging <branch>… into <target>`,
+  names the bead's branch (`merged_from: mutex-note`, estimated). A
   branch `wt/<id>` belongs to bead `<id>` when the plan or the ledger knows that
   bead. Rows are sometimes stamped with one bead from another bead's worktree,
   so a majority vote can hand a branch to the wrong bead. Any other branch
@@ -271,12 +308,16 @@ From those:
 
 - **ready** is the latest `available` among the dependencies, `null` if any of
   them never appears in the ledger.
-- **dispatch delay** is start − ready, estimated, less any ledger silence of
-  `--gap` or more between the two (`paused_secs`). A silence that long is the
-  whole fleet stopped, the same threshold that splits runs, so it is not time
-  this bead waited for dispatch, and the finding's summary says how much was
-  left out. Negative means the bead started before its dependencies were in.
-- **merge lag** is first merge − last release, measured.
+- **ready to first observed activity** (`ready_to_first_observed_activity`)
+  is start − ready, less any ledger silence of `--gap` or more and any time
+  under a declared `fleet-state paused` context between the two
+  (`paused_secs`). It is **not a dispatch delay**: nothing records when an agent
+  was started, and it may have worked before its first lease. It is derived
+  when ready came from landings or tracker closes, estimated otherwise.
+  Negative means the bead's first row came before its dependencies were in.
+- **merge lag** is first landing − close. Its kind follows the close: derived
+  from a tracker close, estimated from a handoff or a last release, and its
+  `sources` name both.
 - A **wave** runs from its earliest bead start to its latest bead becoming
   available. The gap to the next wave is negative when they overlapped, and the
   digest prints it as `overlap`.
@@ -309,9 +350,9 @@ WAVES AND BEADS (plan.json written 2026-12-08T07:55:00Z; 5 planned, 6 with ledge
      3   1/1   2026-12-08T10:28:00Z        22m          15m  p-g
      4   1/1   2026-12-08T11:05:00Z        40m            —  
   longest lease windows (first row → close; a lower bound on the work when leases are taken late): p-b 40m · p-d 35m · p-x 35m · p-a 21m · p-c 20m
-  close times: 4 from handoff messages, 2 approximated by the last release
-  dispatch delay ≥ 10m: 2 bead(s), median 1h05m, longest 1h05m (p-c) — estimated
-  merge lag ≥ 10m: 2 bead(s), median 1h10m, longest 1h10m (p-b) — measured
+  close times: 0 from the tracker (bead-closed), 4 estimated from a handoff, 2 estimated from the last release, 0 with no closure evidence
+  ready to first observed activity ≥ 10m: 2 bead(s), median 1h05m, longest 1h05m (p-c) — not a dispatch delay; each bead's figure says derived or estimated
+  merge lag ≥ 10m: 2 bead(s), median 1h10m, longest 1h10m (p-b) — from the close; estimated where the close is
   critical path (estimated, plan edges, 3h45m from first start to last available): p-d ← p-g ← p-c ← p-a
 ```
 
@@ -360,9 +401,12 @@ WAVES AND BEADS (plan.json written 2026-12-08T07:55:00Z; 5 planned, 6 with ledge
 | `concurrent-discovery` | rework | transcripts | POSSIBLE | two agents reading one unwritten file within 15 minutes | shared instruction files |
 | `interleaved-edits` | rework | transcripts | POSSIBLE | edits by A, then B, then A again | sequential handoffs |
 | `self-refusal` | coordination | ledger | CONFIRMED | a refusal whose holder is the refused agent itself: one identity in two worktrees | — |
-| `dispatch-delay` | orchestration | ledger + plan or handoffs | STRONG (duration estimated) | a bead's first row comes `DISPATCH_MIN_SECS` or more after its last dependency became available, not counting fleet-wide silences of `--gap` or more | shorter delays, which are scheduling noise; a delay that was all fleet silence |
+| `ready-to-first-activity` | orchestration | ledger + plan or handoffs | STRONG (derived or estimated, by its inputs) | a bead's first row comes `READY_MIN_SECS` or more after its last dependency became available, not counting fleet-wide silences of `--gap` or more or a declared pause | shorter intervals, which are scheduling noise; an interval that was all pause. It is not a dispatch delay |
 | `started-before-dependency` | orchestration | ledger + plan or handoffs | POSSIBLE (duration estimated) | a bead's first row comes more than a minute before its last dependency became available | reading ahead is not distinguished from building on missing work, hence POSSIBLE |
-| `merge-lag` | orchestration | ledger | CONFIRMED (measured) | a bead's branch merged `MERGE_LAG_MIN_SECS` or more after its last release | shorter lags, which are the merge itself |
+| `merge-lag` | orchestration | ledger + tracker or handoffs | CONFIRMED with a tracker close, STRONG with an estimated one | a bead's branch landed `MERGE_LAG_MIN_SECS` or more after its close | shorter lags, which are the merge itself |
+| `unverified-landing` | orchestration | `merged` row | CONFIRMED (observed) | a `merged` row's verdict is `unverified`: no merge verification command ran | ledgers before pact 0.18, whose verification is `null`, not zero |
+| `reverted-merge` | rework | `merged` row | CONFIRMED (observed) | a verdict of `reverted` or `revert-failed`: the merge verification command failed on the merged result | — |
+| `reclaimed-hold` | coordination | ledger | CONFIRMED | a `reclaimed` row: `pact lease sweep` took back the displaced holder's lease, a recovery and not a steal | — |
 | `remerge` | rework | ledger | CONFIRMED | a bead's branch named by more than one merge-mutex acquire; `count` is the merges after the first | — |
 | `unplanned-work` | orchestration | ledger + plan | CONFIRMED (measured: the beads' spans summed) | beads with ledger rows that `.pact/plan.json` does not name; one finding for all of them | anything, when no plan was read |
 | `shared-identity` | orchestration | ledger | STRONG, or POSSIBLE when most of those worktrees carry the agent's own name | one agent writing rows from `PROXY_WORKTREES` or more worktrees, by `invoked_from` (`main` and `outside` not counted) | an agent in fewer worktrees |
@@ -448,18 +492,25 @@ not know it.
    inference behind every `*-after-exit` finding. A `{"kind":"left"}` row written
    by `pact lease release --all` would make the exit recorded rather than
    inferred.
-3. **The expiry instant on an `expired` row.** The row's `at` is when it was
-   swept. An `expired_at` field (acquire or renew plus TTL) would make a dead
-   claim's end measured instead of reconstructed from `ttl_secs`.
+3. **The expiry instant on an `expired` row.** recount now ends the hold at the
+   last acquire or renew plus `ttl_secs` and keeps the row's time as when it was
+   noticed; a recorded instant would remove the reconstruction.
 4. **The dependency a wait was for.** The run critical path is built from lease
    waits alone. `bead` is stamped, and a handoff in thread `bead:<id>` already
    names the bead it unblocks, which is what the bead critical path follows.
    Nothing joins a *refusal* to a bead dependency: a `blocked_on` bead on a
    refused row would.
-5. **A close row for every bead.** A bead's close is dated by its first handoff,
-   and a bead with no dependents writes none, so its close falls back to its last
-   release. A row written when bd closes the bead would make every close
-   recorded.
+5. **A close row for every bead.** recount now reads bd's own record of a close
+   from `.beads/interactions.jsonl`, which exists only when bd's audit trail was
+   on during the work. Without it a close is a handoff or a last release, both
+   estimates. A row written when bd closes the bead would make every close
+   recorded whatever bd's configuration.
+
+Recorded by pact 0.18 and read since, so off this list: the merge verdict and
+verification time (`merged` rows), the bead each merged branch belonged to, a
+reclaimed lease and whom it displaced, how long a refused path's holder had
+left, the context a run was under (`context` rows), and beads added to the plan
+(`additions`).
 
 `harness_subagent` needs no schema change, only adoption. It appears on none of
 the 971 rows in pact's own ledger, the 242 written by 0.16 and 0.17 included, so
@@ -493,9 +544,12 @@ every transcript of that history falls back to the inferred join.
   commit make it a lower bound. Leases held for a whole lane make it nothing of
   the kind: on megablast a director acquired three lanes' leases at once and
   released them together, so all three beads show the director's 7h51m. Close
-  comes from a handoff where one exists; otherwise it is the last release, and
-  `closed_from` says so.
-- **Dispatch delay says what was late, never why.** A cap on concurrent agents,
+  comes from the tracker where bd recorded it; otherwise from a handoff or the
+  last release, estimates, and `closed_from` says which.
+- **A merge verdict is about the merge verification command, nothing more.**
+  `verified` says the command passed on the merged result; it does not say the
+  work is right, finished or reviewed.
+- **The ready-to-first-activity interval says what was late, never why.** A cap on concurrent agents,
   a wave boundary, the orchestrator's attention and an unwritten dependency all
   look the same in the ledger.
 - **The plan is a snapshot.** Beads created after its `at` are unplanned by

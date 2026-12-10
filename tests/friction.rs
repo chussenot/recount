@@ -361,7 +361,18 @@ fn waves_beads_and_the_critical_path_come_from_the_plan_and_the_ledger() {
     let b = bead(&doc, "p-b");
     assert_eq!(b["closed_from"], "handoff");
     assert_eq!(b["merge_lag_secs"], 4200);
-    assert_eq!(b["dispatch_secs"], 300);
+    assert_eq!(b["ready_to_first_activity_secs"], 300);
+    // A ledger from before `merged` rows: merges are known from mutex notes,
+    // and verification is unknown — null, with 0 of 6 merges covered.
+    assert_eq!(b["merged_from"], "mutex-note");
+    assert!(b["verdict"].is_null());
+    let v = &doc["runs"][0]["verification"];
+    assert!(v["verdicts"].is_null());
+    assert!(v["merged_rows"]["value"].is_null());
+    assert_eq!(v["merged_rows"]["coverage"]["observed"], 0);
+    assert!(v["merged_rows"]["coverage"]["eligible"].as_u64().unwrap() > 0);
+    assert!(findings(&doc, "unverified-landing").is_empty());
+    assert!(doc.to_string().find("dispatch_secs").is_none());
     // No handoff from p-d: its close falls back to the last release.
     assert_eq!(bead(&doc, "p-d")["closed_from"], "last-release");
     // A handoff into bead:p-x from p-g is a dependency the plan never had.
@@ -380,12 +391,16 @@ fn waves_beads_and_the_critical_path_come_from_the_plan_and_the_ledger() {
 fn orchestration_findings_are_measured_or_estimated_and_never_double_counted() {
     let doc = friction(&planned(), &["--since", "100000h"]);
 
+    // No tracker export here: every close is a handoff or a last release, so
+    // every lag is an estimate, with the closure source in its sources.
     let lags: Vec<(String, u64)> = findings(&doc, "merge-lag")
         .iter()
         .map(|f| {
+            assert!(f["measured_secs"].is_null());
+            assert_eq!(f["evidence_kind"], "estimated");
             (
                 f["attribution"].as_str().unwrap().to_string(),
-                f["measured_secs"].as_u64().unwrap(),
+                f["estimated_secs"].as_u64().unwrap(),
             )
         })
         .collect();
@@ -397,17 +412,17 @@ fn orchestration_findings_are_measured_or_estimated_and_never_double_counted() {
         ]
     );
 
-    let delays: Vec<(String, u64)> = findings(&doc, "dispatch-delay")
+    assert!(!doc.to_string().contains("dispatch-delay"));
+    let delays: Vec<(String, u64)> = findings(&doc, "ready-to-first-activity")
         .iter()
         .map(|f| {
             assert_eq!(f["confidence"], "STRONG_INDICATION");
-            assert!(
-                f["measured_secs"].is_null(),
-                "a dispatch delay is never measured"
-            );
             (
                 f["attribution"].as_str().unwrap().to_string(),
-                f["estimated_secs"].as_u64().unwrap(),
+                f["measured_secs"]
+                    .as_u64()
+                    .or(f["estimated_secs"].as_u64())
+                    .unwrap(),
             )
         })
         .collect();
