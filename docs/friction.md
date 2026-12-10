@@ -34,7 +34,7 @@ how the analysis reasons, what it found on real fleets, and what it cannot see.
 | `.pact/plan.json` | dependency edges, waves, gates, and beads added later with `pact plan add` (`additions`), and so which beads were unplanned | beads still come from the ledger and the handoff threads, without waves or unplanned work; `sources.plan` says `absent`, or `unreadable: <reason>` |
 | `.beads/interactions.jsonl` | when bd closed each bead (`status → closed`, last one wins) | every close is an estimate (a handoff or the last release) or unknown; `closure.tracker` says `absent` and the report says how to turn bd's audit trail on |
 | `.pact/read/<agent>.json` | when a message was read, or that it was not | every read status is **unknown**, never "unread" |
-| transcripts under the repo's session directories | tool calls with call and result times, errors, compactions, permission decisions; per-request token usage; `turn_duration` | the agent's tool time, unattributed time, turn wall time, tokens, files written and test runs are `null`, not zero |
+| transcripts under the repo's session directories: one per checkout git lists, plus one per checkout the fleet has since removed, found by the session id (`harness_session`) a ledger row names and kept when the transcript's `cwd` ends in the row's `worktree` | tool calls with call and result times, errors, compactions, permission decisions; per-request token usage; `turn_duration` | the agent's tool time, unattributed time, turn wall time, tokens, files written and test runs are `null`, not zero |
 | `git log --no-merges --name-only` over local branches, bounded to the ledger rows analysed | commits with their `Pact-Agent` trailer and files: commits per attempt, file overlap, concurrent overlap, re-touch candidates | `git.note` says why; every git figure is `null` and nothing else in the report changes |
 
 pact keeps `.pact/read/` local by default, so most repositories have no
@@ -337,7 +337,9 @@ time *means*:
   `revert-failed` verdict is not a landing: the bead keeps the verdict and no
   `merged`. On older ledgers: the first acquire of the merge mutex
   (`.pact/internal/merge-to-*`) whose note, `merging <branch>… into <target>`,
-  names the bead's branch (`merged_from: mutex-note`, estimated). A
+  names the bead's branch (`merged_from: mutex-note`, estimated). Once a
+  ledger has a `merged` row on a mutex, a later acquire of it that left none
+  did not land (git aborted it, on a conflict say) and is not read by its note. A
   branch `wt/<id>` belongs to bead `<id>` when the plan or the ledger knows that
   bead. Rows are sometimes stamped with one bead from another bead's worktree,
   so a majority vote can hand a branch to the wrong bead. Any other branch
@@ -458,7 +460,7 @@ WAVES AND BEADS (plan.json written 2026-12-08T07:55:00Z; 5 planned, 6 with ledge
 | `unverified-landing` | orchestration | `merged` row | CONFIRMED (observed) | a `merged` row's verdict is `unverified`: no merge verification command ran | ledgers before pact 0.18, whose verification is `null`, not zero |
 | `reverted-merge` | rework | `merged` row | CONFIRMED (observed) | a verdict of `reverted` or `revert-failed`: the merge verification command failed on the merged result | — |
 | `reclaimed-hold` | coordination | ledger | CONFIRMED | a `reclaimed` row: `pact lease sweep` took back the displaced holder's lease, a recovery and not a steal | — |
-| `remerge` | rework | ledger | CONFIRMED | a bead's branch named by more than one merge-mutex acquire; `count` is the merges after the first | — |
+| `remerge` | rework | ledger | CONFIRMED | a bead's branch landed by more than one merge (a `merged` row, or on older ledgers a merge-mutex acquire); an attempt git aborted is not a landing; `count` is the merges after the first | — |
 | `unplanned-work` | orchestration | ledger + plan | CONFIRMED (measured: the beads' spans summed) | beads with ledger rows that `.pact/plan.json` does not name; one finding for all of them | anything, when no plan was read |
 | `stall` | orchestration | transcript + ledger (+ git) | POSSIBLE (estimated) | an attempt's longest stretch with no write, test run or commit lasts 20 minutes or more with 10 tool calls or more inside it | a long edit (it keeps writing); one long build or test (one call); an attempt without a transcript |
 | `shared-identity` | orchestration | ledger | STRONG, or POSSIBLE when most of those worktrees carry the agent's own name | one agent writing rows from `PROXY_WORKTREES` or more worktrees, by `invoked_from` (`main` and `outside` not counted) | an agent in fewer worktrees |
