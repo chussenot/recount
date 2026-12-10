@@ -146,6 +146,11 @@ pub struct Receipts {
     /// Recipient → message id → when it was read. A recipient absent from the
     /// map has no receipt file.
     by_agent: BTreeMap<String, HashMap<String, DateTime<Utc>>>,
+    /// (reader, message id) → first read, from the ledger's `read` rows (pact
+    /// Phase 2). Consulted only where no receipt file exists: a row proves one
+    /// read, and its absence proves nothing, so it can turn `Unknown` into
+    /// `Read` and never into `NotRead`.
+    ledger: HashMap<(String, String), DateTime<Utc>>,
 }
 
 #[derive(Deserialize)]
@@ -190,9 +195,31 @@ impl Receipts {
         self.by_agent.is_empty()
     }
 
+    /// Fold in the ledger's `read` rows that name a message.
+    pub fn add_ledger_reads<'a>(
+        &mut self,
+        events: impl IntoIterator<Item = &'a crate::pact_events::Event>,
+    ) {
+        for e in events {
+            if e.kind.as_deref() != Some("read") {
+                continue;
+            }
+            if let Some(id) = &e.message_id {
+                let at = self
+                    .ledger
+                    .entry((e.agent.clone(), id.clone()))
+                    .or_insert(e.at);
+                *at = (*at).min(e.at);
+            }
+        }
+    }
+
     pub fn status(&self, recipient: &str, message: &str) -> ReadStatus {
         match self.by_agent.get(recipient) {
-            None => ReadStatus::Unknown,
+            None => self
+                .ledger
+                .get(&(recipient.to_string(), message.to_string()))
+                .map_or(ReadStatus::Unknown, |at| ReadStatus::Read(*at)),
             Some(read) => read
                 .get(message)
                 .map_or(ReadStatus::NotRead, |at| ReadStatus::Read(*at)),

@@ -38,6 +38,10 @@ pub struct Attempt {
     pub bead: String,
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
+    /// The attempt number the spawner declared (`PACT_ATTEMPT`, pact Phase 2).
+    /// When present it decides where attempts split; `null` means the split
+    /// was inferred from a new bead or a silence.
+    pub declared: Option<u32>,
 }
 
 impl Attempt {
@@ -57,12 +61,21 @@ pub fn attempts(events: &[&Event], gap_secs: i64) -> Vec<Attempt> {
         if let Some(a) = open.get(agent) {
             let silent = (e.at - a.end).num_seconds() >= gap_secs;
             let other = e.bead.as_deref().is_some_and(|b| b != a.bead);
-            if silent || other {
+            // A declared number outranks the silence heuristic: a resumed
+            // session is the same attempt however long it was quiet.
+            let split = match (a.declared, e.attempt) {
+                (Some(was), Some(now)) => other || was != now,
+                _ => other || silent,
+            };
+            if split {
                 done.push(open.remove(agent).unwrap());
             }
         }
         match (open.get_mut(agent), e.bead.as_deref()) {
-            (Some(a), _) => a.end = e.at,
+            (Some(a), _) => {
+                a.end = e.at;
+                a.declared = a.declared.or(e.attempt);
+            }
             (None, Some(b)) => {
                 open.insert(
                     agent,
@@ -71,6 +84,7 @@ pub fn attempts(events: &[&Event], gap_secs: i64) -> Vec<Attempt> {
                         bead: b.to_string(),
                         start: e.at,
                         end: e.at,
+                        declared: e.attempt,
                     },
                 );
             }

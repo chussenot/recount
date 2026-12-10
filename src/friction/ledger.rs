@@ -33,12 +33,36 @@ pub struct Wait {
     /// The holder's remaining TTL when the first refusal was written (pact
     /// 0.18 `holder_remaining_secs`); `None` where the row does not say.
     pub holder_remaining_secs: Option<i64>,
+    /// The `wait_secs` of the `waited` row pact wrote for this wait (Phase 2),
+    /// when it did: the agent waited inside one `acquire --wait`, so its
+    /// refusals were the command's own retries, not polling.
+    pub recorded_secs: Option<f64>,
 }
 
 impl Wait {
+    /// The recorded wait when pact wrote one, else the refusal-to-acquire span.
     pub fn secs(&self) -> i64 {
-        (self.end - self.start).num_seconds()
+        self.recorded_secs
+            .map_or((self.end - self.start).num_seconds(), |s| s.round() as i64)
     }
+}
+
+/// The `waited` row that closes a wait `agent` ended by acquiring `path` at
+/// `acquired`: pact writes it just after the acquire, in the same command.
+fn recorded_wait<'a>(
+    sorted: &[&'a Event],
+    agent: &str,
+    path: &str,
+    acquired: DateTime<Utc>,
+) -> Option<&'a Event> {
+    sorted.iter().copied().find(|w| {
+        kind(w) == "waited"
+            && w.agent == agent
+            && w.path.as_deref() == Some(path)
+            && w.outcome.as_deref() == Some("acquired")
+            && w.at >= acquired
+            && (w.at - acquired).num_seconds() <= 5
+    })
 }
 
 /// How many refusals in one wait make polling rather than waiting.
@@ -69,6 +93,7 @@ pub fn waits(events: &[&Event]) -> (Vec<Wait>, Vec<Finding>) {
                     continue;
                 };
                 let first = refusals[0];
+                let recorded = recorded_wait(&sorted, &e.agent, &path, e.at);
                 let w = Wait {
                     waiter: e.agent.clone(),
                     holder: first.holder.clone(),
@@ -77,14 +102,16 @@ pub fn waits(events: &[&Event]) -> (Vec<Wait>, Vec<Finding>) {
                     end: e.at,
                     refusals: refusals.len(),
                     holder_remaining_secs: first.holder_remaining_secs,
+                    recorded_secs: recorded.and_then(|r| r.wait_secs),
                 };
                 // Waiting on a lease it held itself, from another worktree:
                 // `self-refusal` (friction::plan) is the finding, not a wait
                 // on a peer that "needed this path at once".
                 if w.holder.as_deref() != Some(w.waiter.as_str()) {
-                    findings.push(wait_finding(&w, &refusals, e));
+                    findings.push(wait_finding(&w, &refusals, e, recorded));
                 }
-                if refusals.len() >= STORM {
+                // Retries inside one `--wait` are the command's, not polling.
+                if refusals.len() >= STORM && recorded.is_none() {
                     findings.push(storm_finding(&w, &refusals));
                 }
                 waits.push(w);
@@ -165,22 +192,48 @@ fn holder_remaining(secs: Option<i64>) -> super::figure::Figure {
     )
 }
 
+/// When an expired claim actually ran out: the `expired_at` pact recorded
+/// (Phase 2), else the last acquire-or-renew plus its TTL, never after the sweep
+/// that noticed it. `None` when neither is known.
+fn ran_out(claim: Option<&Event>, expired: &Event) -> Option<DateTime<Utc>> {
+    let end = expired
+        .expired_at
+        .as_deref()
+        .and_then(|t| crate::model::parse_ts(t).ok())
+        .or_else(|| {
+            let c = claim?;
+            Some(c.at + chrono::Duration::seconds(i64::try_from(c.ttl_secs?).ok()?))
+        })?;
+    Some(end.min(expired.at))
+}
+
 fn held_by(e: &Event) -> String {
     e.holder
         .as_deref()
         .map_or(String::new(), |h| format!(" while {h} held it"))
 }
 
-fn wait_finding(w: &Wait, refusals: &[&Event], acquired: &Event) -> Finding {
+fn wait_finding(
+    w: &Wait,
+    refusals: &[&Event],
+    acquired: &Event,
+    recorded: Option<&Event>,
+) -> Finding {
     let mut evidence: Vec<Evidence> = refusals
         .iter()
-        .take(EVIDENCE_CAP - 1)
+        .take(EVIDENCE_CAP - 1 - usize::from(recorded.is_some()))
         .map(|r| Evidence::ledger(r, format!("refused {}{}", w.path, held_by(r))))
         .collect();
     evidence.push(Evidence::ledger(
         acquired,
         format!("{} {}", kind(acquired), w.path),
     ));
+    if let Some(r) = recorded {
+        evidence.push(Evidence::ledger(
+            r,
+            format!("waited {}s in one --wait", r.wait_secs.unwrap_or_default()),
+        ));
+    }
     Finding {
         evidence_kind: None,
         sources: Vec::new(),
@@ -220,10 +273,17 @@ fn wait_finding(w: &Wait, refusals: &[&Event], acquired: &Event) -> Finding {
                 "acquired"
             }
         ),
-        why: "both ends are ledger rows, so the blocked interval is measured; whether the agent \
-              did other work meanwhile is not recorded, so this is time the path was unavailable \
-              to it, not time it sat idle"
-            .into(),
+        why: if recorded.is_some() {
+            "pact recorded this wait as one `waited` row, so its length is the command's own \
+             measurement and the refusals before it were the command's retries; the agent spent \
+             the wait inside the call"
+                .into()
+        } else {
+            "both ends are ledger rows, so the blocked interval is measured; whether the agent \
+             did other work meanwhile is not recorded, so this is time the path was unavailable \
+             to it, not time it sat idle"
+                .into()
+        },
         improvement: "two agents needed this path at once: sequence that work in different waves, \
                       or split the file; when a wait is unavoidable, `pact lease acquire --wait` \
                       blocks in one call instead of repeated refusals"
@@ -317,11 +377,7 @@ pub fn holds(events: &[&Event]) -> (BTreeMap<String, i64>, Vec<Finding>) {
                 let from = open.get(path).map(|(_, f)| *f);
                 let claim = last_claim.remove(path);
                 // The hold ended when its TTL ran out, not when a sweep noticed.
-                let end = claim
-                    .and_then(|c| {
-                        Some(c.at + chrono::Duration::seconds(i64::try_from(c.ttl_secs?).ok()?))
-                    })
-                    .map_or(e.at, |t| t.min(e.at));
+                let end = ran_out(claim, e).unwrap_or(e.at);
                 close(&mut open, path, end);
                 expiries.entry((e.agent.clone(), e.at)).or_default().push((
                     path.to_string(),
@@ -444,14 +500,7 @@ pub fn holds(events: &[&Event]) -> (BTreeMap<String, i64>, Vec<Finding>) {
         // time is the only end there is.
         let claim_end = claims
             .iter()
-            .map(|(_, _, claim, exp)| {
-                claim
-                    .and_then(|c| {
-                        let ttl = i64::try_from(c.ttl_secs?).ok()?;
-                        Some(c.at + chrono::Duration::seconds(ttl))
-                    })
-                    .map_or(exp.at, |end| end.min(exp.at))
-            })
+            .map(|(_, _, claim, exp)| ran_out(*claim, exp).unwrap_or(exp.at))
             .max()
             .unwrap_or(at);
         // Dead time: from the holder's last own row to the claim's end. An
@@ -496,7 +545,7 @@ pub fn holds(events: &[&Event]) -> (BTreeMap<String, i64>, Vec<Finding>) {
             figures: {
                 let ttl_known = claims
                     .iter()
-                    .all(|(_, _, c, _)| c.is_some_and(|c| c.ttl_secs.is_some()));
+                    .all(|(_, _, c, x)| ran_out(*c, x).is_some());
                 let noticed = claims.iter().map(|(_, _, _, x)| x.at).max().unwrap_or(at);
                 let opened = claims.iter().filter_map(|(_, f, _, _)| f.map(|f| f.at)).min();
                 let kind = if ttl_known {
@@ -604,10 +653,14 @@ fn msg_evidence(m: &Message, detail: String) -> Evidence {
 /// `last_seen` is each agent's last observed activity anywhere — ledger or an
 /// attributed transcript — over the whole record, not just the window, so a
 /// window edge never manufactures an "exited" recipient.
+///
+/// `left` is each agent's last `left` row (pact Phase 2): the agent said it was
+/// done. A delivery after it no longer rests on the absence of activity alone.
 pub fn messages(
     msgs: &[&Message],
     receipts: &Receipts,
     last_seen: &BTreeMap<String, DateTime<Utc>>,
+    left: &BTreeMap<String, DateTime<Utc>>,
 ) -> Vec<Finding> {
     let mut out = Vec::new();
 
@@ -695,6 +748,18 @@ pub fn messages(
                 )
             })
             .collect();
+        // Every recipient had said it was done before the delivery.
+        let after_left = hits
+            .iter()
+            .all(|(m, to)| left.get(*to).is_some_and(|l| *l <= m.at));
+        if after_left {
+            evidence.push(Evidence {
+                source: "ledger",
+                file: None,
+                line: None,
+                detail: "each recipient had written a `left` row before the delivery".into(),
+            });
+        }
         if unread > 0 {
             evidence.push(Evidence {
                 source: "receipts",
@@ -728,7 +793,7 @@ pub fn messages(
             count: hits.len(),
             // The absence of later activity is recorded; that it means "exited"
             // is the inference. A receipt that lacks the message removes it.
-            confidence: if unread == hits.len() {
+            confidence: if unread == hits.len() || after_left {
                 Confidence::Confirmed
             } else {
                 Confidence::Strong
@@ -1031,7 +1096,7 @@ mod tests {
             ),
         ];
         let refs: Vec<&Message> = ms.iter().collect();
-        let f = messages(&refs, &Receipts::default(), &last_seen);
+        let f = messages(&refs, &Receipts::default(), &last_seen, &BTreeMap::new());
         let kinds: Vec<&str> = f.iter().map(|f| f.kind).collect();
         assert_eq!(
             kinds,

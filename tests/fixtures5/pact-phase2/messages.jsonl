@@ -1,0 +1,2 @@
+{"id":"pact-msg-3b616c7db0fbcc6d","at":"2026-12-10T06:31:35.400740333+00:00","from":"o1","to":["w1"],"subject":"heads up","body":"a.rs changed shape","thread":"pact-msg-3b616c7db0fbcc6d","kind":"mail","chain_hash":"4f55c8f41947d11d"}
+{"id":"pact-msg-efa0456ab307de59","at":"2026-12-10T06:31:36.429710711+00:00","from":"o1","to":["w1"],"subject":"one more thing","body":"too late","thread":"pact-msg-efa0456ab307de59","kind":"mail","chain_hash":"5d7e933fe18ad248"}

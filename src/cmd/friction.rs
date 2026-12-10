@@ -287,7 +287,10 @@ pub(crate) fn analyse(
         .iter()
         .filter(|m| window.contains(m.at))
         .collect();
-    let receipts = Receipts::read(repo);
+    let mut receipts = Receipts::read(repo);
+    // Read receipts are per machine and rarely committed; the ledger's `read`
+    // rows travel with it.
+    receipts.add_ledger_reads(&ledger_all.events);
     let plan_read = pact_plan::read(&pact_plan::plan_path(repo));
     let (plan, plan_source) = match &plan_read {
         pact_plan::Read::Present(p) => (Some(p), "present".to_string()),
@@ -347,7 +350,17 @@ pub(crate) fn analyse(
     let (waits, mut findings) = ledger::waits(&in_window);
     let (held, hold_findings) = ledger::holds(&in_window);
     findings.extend(hold_findings);
-    findings.extend(ledger::messages(&msgs, &receipts, &last_seen));
+    // The last time each agent said it was done (pact Phase 2 `left` rows).
+    let mut left: BTreeMap<String, DateTime<Utc>> = BTreeMap::new();
+    for e in ledger_all
+        .events
+        .iter()
+        .filter(|e| e.kind.as_deref() == Some("left"))
+    {
+        let l = left.entry(e.agent.clone()).or_insert(e.at);
+        *l = (*l).max(e.at);
+    }
+    findings.extend(ledger::messages(&msgs, &receipts, &last_seen, &left));
     for s in &sessions_out {
         findings.extend(transcript::session(s));
     }

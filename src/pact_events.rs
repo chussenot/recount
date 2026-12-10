@@ -146,6 +146,29 @@ pub struct Event {
     pub content_hash: Option<String>,
     /// The pact that wrote the row.
     pub pact_version: Option<String>,
+    // pact Phase 2 fields (docs/audit.md, "Row identity…"). Absent on every
+    // row an older pact wrote; recount then falls back to its inference.
+    /// The row's durable id: survives a trim, where `line` does not.
+    pub id: Option<String>,
+    /// The workflow and the try at the bead, as the spawner declared them.
+    pub run: Option<String>,
+    pub attempt: Option<u32>,
+    /// `kind: "expired"`: when the lease ran out (`at` is the sweep).
+    pub expired_at: Option<String>,
+    /// `kind: "refused"`/`"waited"`: the bead the holder's note names.
+    pub holder_bead: Option<String>,
+    /// `kind: "merged"`: the program `--verify` ran.
+    pub verify_command: Option<String>,
+    /// `kind: "waited"`: how long one `--wait` took, and how it ended.
+    pub wait_secs: Option<f64>,
+    pub outcome: Option<String>,
+    /// `kind: "read"`: the thread or message first opened.
+    pub thread: Option<String>,
+    pub message_id: Option<String>,
+    /// `kind: "read"`: messages newly read; `kind: "left"`: leases released.
+    pub count: Option<usize>,
+    /// `kind: "left"`: unread mail as the agent left.
+    pub unread: Option<usize>,
 }
 
 /// One branch of a `merged` row.
@@ -184,6 +207,31 @@ impl Events {
             .binary_search_by_key(&n, |e| e.line)
             .map(|i| &self.events[i])
             .map_err(|_| anyhow!("line {n} of {} did not parse as an event", self.line_count))
+    }
+
+    /// The event whose recorded `id` is `id` (a unique prefix of 6+ characters
+    /// also matches). Rows written before pact stamped ids have none and can
+    /// only be reached by line.
+    pub fn by_id(&self, id: &str) -> Result<&Event> {
+        if id.len() < 6 {
+            bail!("an event id prefix needs at least 6 characters, got {id:?}");
+        }
+        let hits: Vec<&Event> = self
+            .events
+            .iter()
+            .filter(|e| e.id.as_deref().is_some_and(|x| x.starts_with(id)))
+            .collect();
+        match hits.as_slice() {
+            [one] => Ok(one),
+            [] => bail!(
+                "no event with id {id}: {} of {} rows carry an id",
+                self.events.iter().filter(|e| e.id.is_some()).count(),
+                self.events.len()
+            ),
+            // A union merge can bring one row in twice: same id, same row.
+            [first, rest @ ..] if rest.iter().all(|e| e.id == first.id) => Ok(first),
+            _ => bail!("id {id} matches {} rows; give more of it", hits.len()),
+        }
     }
 
     /// Every distinct agent the ledger records writing a SESSION-ONLY row — a
@@ -302,6 +350,30 @@ struct Row {
     content_hash: Option<String>,
     #[serde(default)]
     pact_version: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    run: Option<String>,
+    #[serde(default)]
+    attempt: Option<u32>,
+    #[serde(default)]
+    expired_at: Option<String>,
+    #[serde(default)]
+    holder_bead: Option<String>,
+    #[serde(default)]
+    verify_command: Option<String>,
+    #[serde(default)]
+    wait_secs: Option<f64>,
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(default)]
+    thread: Option<String>,
+    #[serde(default)]
+    message_id: Option<String>,
+    #[serde(default)]
+    count: Option<usize>,
+    #[serde(default)]
+    unread: Option<usize>,
 }
 
 fn parse_line(raw: &str, line: usize) -> Result<Event> {
@@ -339,6 +411,18 @@ fn parse_line(raw: &str, line: usize) -> Result<Event> {
         head: row.head,
         content_hash: row.content_hash,
         pact_version: row.pact_version,
+        id: row.id,
+        run: row.run,
+        attempt: row.attempt,
+        expired_at: row.expired_at,
+        holder_bead: row.holder_bead,
+        verify_command: row.verify_command,
+        wait_secs: row.wait_secs,
+        outcome: row.outcome,
+        thread: row.thread,
+        message_id: row.message_id,
+        count: row.count,
+        unread: row.unread,
     })
 }
 

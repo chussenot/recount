@@ -58,6 +58,7 @@ const FIXTURES3: &str = "fixtures3";
 /// `tests/fixtures4/` is the pact 0.18.0 ledger `generate.sh` wrote, with its
 /// hand-written `truth.json`.
 const FIXTURES4: &str = "fixtures4";
+const FIXTURES5: &str = "fixtures5";
 
 /// A temporary `$HOME` beside a temporary git repo.
 pub struct Fixture {
@@ -182,6 +183,14 @@ impl Fixture {
     pub fn file4(&self, name: &str, fixture: &str) -> PathBuf {
         let path = self.repo.join(name);
         self.install(FIXTURES4, fixture, &path);
+        path
+    }
+
+    /// Install [`FIXTURES5`]`/<fixture>` at `<repo>/<name>`, creating parents.
+    #[allow(dead_code)]
+    pub fn file5(&self, name: &str, fixture: &str) -> PathBuf {
+        let path = self.repo.join(name);
+        self.install(FIXTURES5, fixture, &path);
         path
     }
 

@@ -1,0 +1,13 @@
+{
+  "_source": "Written by hand from tests/fixtures5/pact-phase2/events.jsonl and messages.jsonl, not from recount's output.",
+  "lease_wait": {"agent": "w1", "path": "src/a.rs", "measured_secs": 7, "refusals": 3, "recorded_by": "waited row, line 7"},
+  "retry_storm_for_w1": false,
+  "expired_hold": {"agent": "x1", "end": "2026-12-10T06:31:38.432546403Z", "swept_at": "2026-12-10T06:32:10.445088664Z"},
+  "mail_after_exit": {"agent": "w1", "count": 1, "confidence": "CONFIRMED", "why": "w1 wrote a left row (line 10) before o1's second message"},
+  "attempts": [
+    {"agent": "h1", "bead": "fx-aaa", "declared": 1},
+    {"agent": "w1", "bead": "fx-bbb", "declared": 1},
+    {"agent": "x1", "bead": "fx-ccc", "declared": 2}
+  ],
+  "event_id": {"prefix": "8a0a3d15", "line": 7, "kind": "waited"}
+}

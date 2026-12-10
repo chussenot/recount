@@ -56,7 +56,7 @@ use crate::pact_events::{self, Event};
 
 pub fn run(args: &ExplainArgs, json: bool) -> Result<u8> {
     let path = pact_events::events_path(&args.repo);
-    let event = finding(&path, args.event_line)?;
+    let event = finding(&path, args.event_line, args.event_id.as_deref())?;
 
     let at_args = AtArgs {
         repo: args.repo.clone(),
@@ -85,7 +85,7 @@ pub fn run(args: &ExplainArgs, json: bool) -> Result<u8> {
 /// Event `n` of the ledger, or the reason there is none — split from [`run`]
 /// so every way of asking for a line that is not there can be asserted without
 /// printing a report to the process's own stdout.
-fn finding(path: &Path, n: usize) -> Result<Event> {
+fn finding(path: &Path, n: Option<usize>, id: Option<&str>) -> Result<Event> {
     // `pact_events::read` reads a missing ledger as an empty one, on purpose.
     // Here that would come out as "the ledger has 0 lines", which sends an
     // auditor looking for a truncated file that was never there.
@@ -95,10 +95,14 @@ fn finding(path: &Path, n: usize) -> Result<Event> {
             path.display()
         );
     }
-    pact_events::read(path)?
-        .line(n)
-        .cloned()
-        .with_context(|| format!("in {}", path.display()))
+    let ledger = pact_events::read(path)?;
+    match id {
+        Some(id) => ledger.by_id(id),
+        // clap requires one of the two.
+        None => ledger.line(n.unwrap_or(0)),
+    }
+    .cloned()
+    .with_context(|| format!("in {}", path.display()))
 }
 
 /// The finding, in the words the ledger used, above `at`'s answer.
@@ -110,7 +114,21 @@ fn finding(path: &Path, n: usize) -> Result<Event> {
 /// for every link pact could not stamp, and `at` is the command that consumes
 /// them. Printing them twice made the reader diff two renderings of one fact.
 fn context(e: &Event, path: &Path, w: &mut dyn Write) -> io::Result<()> {
-    writeln!(w, "recount explain — {} line {}", path.display(), e.line)?;
+    match &e.id {
+        Some(id) => writeln!(
+            w,
+            "recount explain — {} line {} · id {id}",
+            path.display(),
+            e.line
+        )?,
+        // No id: the line number is the only reference, and a trim moves it.
+        None => writeln!(
+            w,
+            "recount explain — {} line {} (positional: no id)",
+            path.display(),
+            e.line
+        )?,
+    }
     writeln!(w, "  event    {} · agent `{}`", e.at.to_rfc3339(), e.agent)?;
     if let Some(from) = &e.invoked_from {
         writeln!(w, "  from     worktree `{from}` — the join's first link")?;
@@ -161,6 +179,9 @@ fn stated(e: &Event, w: &mut dyn Write) -> io::Result<()> {
                 Some(s) => writeln!(w, "  verify   {s}s")?,
                 None => writeln!(w, "  verify   no verification time recorded")?,
             }
+            if let Some(c) = &e.verify_command {
+                writeln!(w, "  verified with {c}")?;
+            }
         }
         "context" => {
             if let (Some(k), Some(v)) = (&e.context_key, &e.context_value) {
@@ -180,16 +201,59 @@ fn stated(e: &Event, w: &mut dyn Write) -> io::Result<()> {
                 Some(s) => writeln!(w, "  holder remaining {s}s")?,
                 None => writeln!(w, "  holder remaining not recorded")?,
             }
+            if let Some(b) = &e.holder_bead {
+                writeln!(w, "  holder bead {b}")?;
+            }
         }
         "expired" => {
             if let Some(c) = &e.collected_from {
                 writeln!(w, "  collected from {c}")?;
+            }
+            match &e.expired_at {
+                Some(t) => writeln!(w, "  ran out  {t}")?,
+                None => writeln!(w, "  ran out  not recorded — `at` is the sweep")?,
+            }
+        }
+        "waited" => {
+            if let (Some(s), Some(o)) = (e.wait_secs, &e.outcome) {
+                writeln!(w, "  waited   {s}s · {o}")?;
+            }
+            if let Some(h) = &e.holder {
+                writeln!(w, "  holder   {h}")?;
+            }
+            if let Some(b) = &e.holder_bead {
+                writeln!(w, "  holder bead {b}")?;
+            }
+        }
+        "read" => {
+            if let Some(t) = &e.thread {
+                writeln!(w, "  thread   {t}")?;
+            }
+            if let Some(m) = &e.message_id {
+                writeln!(w, "  message  {m}")?;
+            }
+            if let Some(n) = e.count {
+                writeln!(w, "  first reads {n}")?;
+            }
+        }
+        "left" => {
+            if let Some(n) = e.count {
+                writeln!(w, "  released {n} lease(s)")?;
+            }
+            if let Some(n) = e.unread {
+                writeln!(w, "  unread   {n}")?;
             }
         }
         _ => {}
     }
     if let Some(h) = &e.head {
         writeln!(w, "  head     {h}")?;
+    }
+    if let Some(r) = &e.run {
+        writeln!(w, "  run      {r}")?;
+    }
+    if let Some(a) = e.attempt {
+        writeln!(w, "  attempt  {a}")?;
     }
     if let Some(v) = &e.pact_version {
         writeln!(w, "  pact     {v}")?;
@@ -247,7 +311,7 @@ mod tests {
     }
 
     fn err_of(repo: &Path, n: usize) -> String {
-        format!("{:#}", finding(&ledger(repo), n).unwrap_err())
+        format!("{:#}", finding(&ledger(repo), Some(n), None).unwrap_err())
     }
 
     /// The whole command, on a repo with a ledger and no sessions at all: the
@@ -265,7 +329,8 @@ mod tests {
         let dir = fixture();
         let args = ExplainArgs {
             repo: dir.path().to_path_buf(),
-            event_line: 1,
+            event_line: Some(1),
+            event_id: None,
             window: Duration::minutes(5),
         };
         assert_eq!(
@@ -280,7 +345,7 @@ mod tests {
     #[test]
     fn the_event_is_visible_in_the_answer() {
         let dir = fixture();
-        let e = finding(&ledger(dir.path()), 1).unwrap();
+        let e = finding(&ledger(dir.path()), Some(1), None).unwrap();
         assert_eq!(e.agent, "skeleton");
         assert_eq!(e.invoked_from.as_deref(), Some("skeleton"));
         assert_eq!(bead(&e), Some("recount-hwk.23"));
@@ -304,7 +369,7 @@ mod tests {
     fn the_chain_is_never_in_explains_own_block() {
         let dir = fixture();
         for n in [1, 3] {
-            let e = finding(&ledger(dir.path()), n).unwrap();
+            let e = finding(&ledger(dir.path()), Some(n), None).unwrap();
             let mut w = Vec::new();
             context(&e, &ledger(dir.path()), &mut w).unwrap();
             let s = String::from_utf8(w).unwrap();
@@ -314,7 +379,7 @@ mod tests {
         }
         // Line 1 does carry the whole chain — the point is that `explain` had
         // it and still left the printing to `at`.
-        let e = finding(&ledger(dir.path()), 1).unwrap();
+        let e = finding(&ledger(dir.path()), Some(1), None).unwrap();
         assert_eq!(e.harness_subagent.as_deref(), Some("a1ded78ef5b657fa6"));
         assert_eq!(e.branch.as_deref(), Some("wt/skeleton"));
     }
@@ -346,7 +411,7 @@ mod tests {
         assert!(!e.contains("1-based"), "not an out-of-range error: {e}");
         // ... and it did not shift the lines after it.
         assert_eq!(
-            finding(&ledger(dir.path()), 3).unwrap().agent,
+            finding(&ledger(dir.path()), Some(3), None).unwrap().agent,
             "integration"
         );
     }
@@ -369,12 +434,12 @@ mod tests {
     #[test]
     fn addresses_this_repos_own_ledger() {
         let path = ledger(Path::new(env!("CARGO_MANIFEST_DIR")));
-        let first = finding(&path, 1).unwrap();
+        let first = finding(&path, Some(1), None).unwrap();
         assert_eq!(first.line, 1);
         assert!(!first.agent.is_empty());
         assert!(first.invoked_from.is_some(), "pact names the worktree");
         let count = pact_events::read(&path).unwrap().line_count;
-        let e = format!("{:#}", finding(&path, count + 1).unwrap_err());
+        let e = format!("{:#}", finding(&path, Some(count + 1), None).unwrap_err());
         assert!(e.contains(&count.to_string()), "{e}");
         // Some row of a fleet ledger carries a bead id in its detail; that is
         // the signal `explain` exists to hand the join.
