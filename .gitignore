@@ -1,2 +1,8 @@
 /target
 /wt
+
+# pact runtime state: everything under .pact/ is local except the two
+# append-only histories behind `pact log` and `pact msg`.
+.pact/*
+!.pact/events.jsonl
+!.pact/messages.jsonl
