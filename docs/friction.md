@@ -532,7 +532,10 @@ pact.
 
 ## What pact records since Phase 2, and what is still inferred
 
-pact's Phase 2 rows turn several inferences into recorded facts. recount prefers
+pact's Phase 2 rows turn several inferences into recorded facts. No pact
+release writes them yet: 0.18.0 does not, and the first release after it will.
+recount tells them apart by the fields a row has, never by its `pact_version`,
+because a development build between the two still stamps 0.18.0. It prefers
 each recorded row and falls back to its inference on a ledger written before
 it, so an older ledger reports exactly what it did:
 
@@ -556,8 +559,9 @@ Still inferred, and why:
 2. **A close for every bead.** That stays the tracker's
    (`.beads/interactions.jsonl`), on purpose; without its audit trail a close is
    a handoff or a last release, both estimates.
-3. **Dispatch.** No `dispatched` row exists yet, so dispatch delay is still
-   `ready_to_first_observed_activity`.
+3. **Dispatch.** pact has deferred its `dispatched` row, so recount reports
+   `ready_to_first_observed_activity`, an interval inferred from the bead's
+   first row, and no dispatch delay at all.
 
 `harness_subagent` needs no schema change, only adoption. It appears on none of
 the 971 rows in pact's own ledger, the 242 written by 0.16 and 0.17 included, so

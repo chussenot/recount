@@ -137,10 +137,13 @@ ledger's worktrees are still alive.
 - **No ledger can prove its own history is whole.** pact trims past 5000 lines
   without a marker, so a versioned ledger is reported as `bounded-retention` and
   an unversioned one as `completeness-unknown`; a trim is never claimed.
-- **Nothing records when an agent was dispatched or when it left.** The first
-  and last ledger rows bound what was observed; `friction` names the interval
-  from a bead being ready to its first row, and does not call it a dispatch
-  delay.
+- **Nothing records when an agent was dispatched.** pact has deferred its
+  `dispatched` row, so `friction` names the interval from a bead being ready to
+  its first row, `ready_to_first_observed_activity`, and never calls it a
+  dispatch delay. When an agent left is recorded only where pact wrote a `left`
+  row (its Phase 2 rows), and that says the agent declared itself done, not
+  that its process exited; elsewhere the last ledger row bounds what was
+  observed.
 - **Git sees commits, not work.** Uncommitted work is invisible; an amend or
   rebase rewrites the hashes a ledger may have recorded, so commits are joined
   on trailer, bead id and time instead; a cherry-pick appears twice; a squash
