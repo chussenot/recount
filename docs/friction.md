@@ -435,7 +435,7 @@ WAVES AND BEADS (plan.json written 2026-12-08T07:55:00Z; 5 planned, 6 with ledge
 | `retry-storm` | coordination | ledger | CONFIRMED | three or more refusals in one wait (pact's `--check retry-storm` counts the same rows) | one or two refusals |
 | `abandoned-wait` | waiting | ledger | POSSIBLE | refused, never acquired in the window | a refusal of a lease the agent itself held: that is `self-refusal`, and the "holder" it waited on was itself |
 | `expired-hold` | coordination | ledger | CONFIRMED (dead time estimated) | a lease expired instead of being released; one finding per departing holder | — |
-| `displaced-hold` | coordination | ledger | CONFIRMED | a steal or a force-release | — |
+| `displaced-hold` | coordination | ledger | CONFIRMED | a steal of a live claim or a force-release; taking over a lapsed lease is not one | — |
 | `slow-read` | waiting | messages + receipts | CONFIRMED | mail read ten minutes or more after it was sent | faster reads |
 | `unread-mail` | coordination | messages + receipts | CONFIRMED, or POSSIBLE if the recipient later wrote to the sender | a receipt exists and does not list the message | a message answered by `in_reply_to` |
 | `mail-after-exit` | coordination | messages + ledger | STRONG, CONFIRMED if the receipt lacks it | mail to a recipient after its last recorded activity | recipients with later activity |
@@ -532,7 +532,7 @@ pact.
 
 ## What pact records since Phase 2, and what is still inferred
 
-pact's Phase 2 rows turn four inferences into recorded facts. recount prefers
+pact's Phase 2 rows turn several inferences into recorded facts. recount prefers
 each recorded row and falls back to its inference on a ledger written before
 it, so an older ledger reports exactly what it did:
 
@@ -544,6 +544,9 @@ it, so an older ledger reports exactly what it did:
 | `expired_at` | the end of an expired hold | last acquire or renew plus `ttl_secs` |
 | `attempt` | where attempts split | a new bead or a silence of `--gap` |
 | `id` | `explain --event-id` | the line number, which a trim moves |
+| `cause` on `stolen` | a `stolen` whose `cause` is an `expired` row took over a lapsed lease: no `displaced-hold`, and the wait it ended "took it over" | an `expired` row on the same path at most a second before it, which pact writes before every takeover and never before a live `--steal` |
+| `cause` on `waited` | the `waited` row that belongs to an acquire, whatever their timestamps | the same agent's `waited` on the same path within 5 seconds |
+| `handoff_state`, `handoff_evidence`, `handoff_remaining`, `handoff_acceptance` on a handoff | the bead row's `handoff_fields`: which ones its first handoff carries, presence only | `[]`: a free-text handoff, not a worse one |
 
 Still inferred, and why:
 

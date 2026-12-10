@@ -157,6 +157,9 @@ fn stated(e: &Event, w: &mut dyn Write) -> io::Result<()> {
         "  kind     {}",
         if kind.is_empty() { "unstated" } else { kind }
     )?;
+    if let Some(c) = &e.cause {
+        writeln!(w, "  cause    {c} — `recount explain --event-id {c}`")?;
+    }
     match kind {
         "merged" => {
             if let Some(v) = &e.verdict {

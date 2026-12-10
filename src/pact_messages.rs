@@ -44,7 +44,15 @@ pub struct Message {
     /// On a `handoff`: the bead it hands findings on from. A handoff is not a
     /// close: it is optional and may come before, after or without `bd close`.
     pub handoff_from: Option<String>,
+    /// On a `handoff`: which of pact's optional structured fields it carries,
+    /// in [`HANDOFF_FIELDS`] order. Presence only: recount never grades the
+    /// text, so an empty list is a free-text handoff, not a poor one.
+    pub handoff_fields: Vec<&'static str>,
 }
+
+/// pact's optional structured handoff fields (`--state`, `--evidence`,
+/// `--remaining`, `--accept`), as `handoff_<name>` on the message row.
+pub const HANDOFF_FIELDS: [&str; 4] = ["state", "evidence", "remaining", "acceptance"];
 
 impl Message {
     /// The bead a `bead:<id>` thread is about, if it is one.
@@ -77,6 +85,14 @@ struct Row {
     thread: Option<String>,
     #[serde(default)]
     handoff_from: Option<String>,
+    #[serde(default)]
+    handoff_state: Option<String>,
+    #[serde(default)]
+    handoff_evidence: Option<String>,
+    #[serde(default)]
+    handoff_remaining: Option<String>,
+    #[serde(default)]
+    handoff_acceptance: Option<String>,
 }
 
 /// The store, plus how many lines it could not read.
@@ -123,6 +139,17 @@ pub fn read(path: &Path) -> Messages {
                 about: r.about,
                 in_reply_to: r.in_reply_to,
                 thread: r.thread,
+                handoff_fields: HANDOFF_FIELDS
+                    .into_iter()
+                    .zip([
+                        &r.handoff_state,
+                        &r.handoff_evidence,
+                        &r.handoff_remaining,
+                        &r.handoff_acceptance,
+                    ])
+                    .filter(|(_, v)| v.as_deref().is_some_and(|v| !v.trim().is_empty()))
+                    .map(|(k, _)| k)
+                    .collect(),
                 handoff_from: r.handoff_from,
             }),
             None => out.parse_failures += 1,
@@ -260,6 +287,26 @@ mod tests {
         );
         assert_eq!(m.messages[2].line, 5);
         assert!(!read(&dir.path().join("absent.jsonl")).present);
+    }
+
+    #[test]
+    fn a_handoff_reports_which_structured_fields_it_carries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("messages.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                r#"{"id":"m1","at":"2026-12-10T09:00:00Z","from":"a","to":["b"],"kind":"handoff","thread":"bead:b","handoff_from":"a","handoff_state":"done","handoff_acceptance":"cargo test","handoff_remaining":"  "}"#,
+                "\n",
+                r#"{"id":"m2","at":"2026-12-10T09:01:00Z","from":"a","to":["b"],"kind":"handoff","thread":"bead:b","handoff_from":"a"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let m = read(&path).messages;
+        // A blank field is not a field; order follows HANDOFF_FIELDS.
+        assert_eq!(m[0].handoff_fields, ["state", "acceptance"]);
+        assert!(m[1].handoff_fields.is_empty());
     }
 
     #[test]

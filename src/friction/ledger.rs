@@ -47,21 +47,50 @@ impl Wait {
     }
 }
 
-/// The `waited` row that closes a wait `agent` ended by acquiring `path` at
-/// `acquired`: pact writes it just after the acquire, in the same command.
-fn recorded_wait<'a>(
-    sorted: &[&'a Event],
-    agent: &str,
-    path: &str,
-    acquired: DateTime<Utc>,
-) -> Option<&'a Event> {
+/// The `waited` row that closes the wait `acquired` ended. pact writes it just
+/// after the acquire, in the same command, and since Phase 2 names that
+/// acquire in its `cause`: the recorded edge wins. Without one, the `waited`
+/// row of the same agent and path within five seconds is taken, as before.
+fn recorded_wait<'a>(sorted: &[&'a Event], acquired: &Event) -> Option<&'a Event> {
+    let waited = |w: &&Event| kind(w) == "waited" && w.outcome.as_deref() == Some("acquired");
+    if let Some(id) = acquired.id.as_deref() {
+        if let Some(w) = sorted
+            .iter()
+            .copied()
+            .find(|w| waited(w) && w.cause.as_deref() == Some(id))
+        {
+            return Some(w);
+        }
+    }
     sorted.iter().copied().find(|w| {
-        kind(w) == "waited"
-            && w.agent == agent
-            && w.path.as_deref() == Some(path)
-            && w.outcome.as_deref() == Some("acquired")
-            && w.at >= acquired
-            && (w.at - acquired).num_seconds() <= 5
+        waited(w)
+            // A row that names its acquire names another one.
+            && w.cause.is_none()
+            && w.agent == acquired.agent
+            && w.path == acquired.path
+            && w.at >= acquired.at
+            && (w.at - acquired.at).num_seconds() <= 5
+    })
+}
+
+/// Whether `stolen` took over a lease that had already lapsed rather than
+/// overriding a live one. pact writes the `expired` row first, in the same
+/// command, and since Phase 2 the `stolen` row names it in `cause`. An older
+/// row says nothing, so an `expired` row on the same path at most a second
+/// before it stands in: pact writes one before every takeover and never
+/// before a `--steal` of a live claim.
+fn takeover(sorted: &[&Event], stolen: &Event) -> bool {
+    if let Some(c) = stolen.cause.as_deref() {
+        return sorted
+            .iter()
+            .any(|x| x.id.as_deref() == Some(c) && kind(x) == "expired");
+    }
+    sorted.iter().any(|x| {
+        kind(x) == "expired"
+            && x.path == stolen.path
+            && x.line < stolen.line
+            && x.at <= stolen.at
+            && (stolen.at - x.at).num_milliseconds() <= 1000
     })
 }
 
@@ -93,7 +122,7 @@ pub fn waits(events: &[&Event]) -> (Vec<Wait>, Vec<Finding>) {
                     continue;
                 };
                 let first = refusals[0];
-                let recorded = recorded_wait(&sorted, &e.agent, &path, e.at);
+                let recorded = recorded_wait(&sorted, e);
                 let w = Wait {
                     waiter: e.agent.clone(),
                     holder: first.holder.clone(),
@@ -108,7 +137,13 @@ pub fn waits(events: &[&Event]) -> (Vec<Wait>, Vec<Finding>) {
                 // `self-refusal` (friction::plan) is the finding, not a wait
                 // on a peer that "needed this path at once".
                 if w.holder.as_deref() != Some(w.waiter.as_str()) {
-                    findings.push(wait_finding(&w, &refusals, e, recorded));
+                    findings.push(wait_finding(
+                        &w,
+                        &refusals,
+                        e,
+                        recorded,
+                        takeover(&sorted, e),
+                    ));
                 }
                 // Retries inside one `--wait` are the command's, not polling.
                 if refusals.len() >= STORM && recorded.is_none() {
@@ -218,6 +253,7 @@ fn wait_finding(
     refusals: &[&Event],
     acquired: &Event,
     recorded: Option<&Event>,
+    took_over: bool,
 ) -> Finding {
     let mut evidence: Vec<Evidence> = refusals
         .iter()
@@ -255,7 +291,7 @@ fn wait_finding(
         count: 1,
         confidence: Confidence::Confirmed,
         summary: format!(
-            "{} could not take {} for {} (refused {}×{}{}), then {} it",
+            "{} could not take {} for {} (refused {}×{}{}), then {}",
             w.waiter,
             w.path,
             super::human(w.secs()),
@@ -267,10 +303,12 @@ fn wait_finding(
                 " with {} left on its lease",
                 super::human(r)
             )),
-            if kind(acquired) == "stolen" {
-                "stole"
+            if took_over {
+                "took it over"
+            } else if kind(acquired) == "stolen" {
+                "stole it"
             } else {
-                "acquired"
+                "acquired it"
             }
         ),
         why: if recorded.is_some() {
@@ -436,6 +474,12 @@ pub fn holds(events: &[&Event]) -> (BTreeMap<String, i64>, Vec<Finding>) {
                 close(&mut open, path, e.at);
                 if kind(e) == "stolen" {
                     open.insert(path.to_string(), (e.agent.clone(), e));
+                    // Taking over a lapsed lease displaces nobody: its expiry
+                    // is already a finding of its own.
+                    if takeover(&sorted, e) {
+                        last_claim.insert(path.to_string(), e);
+                        continue;
+                    }
                 }
                 findings.push(Finding {
                     evidence_kind: None,
@@ -990,6 +1034,79 @@ mod tests {
         }
     }
 
+    fn with(e: Event, id: Option<&str>, cause: Option<&str>) -> Event {
+        Event {
+            id: id.map(Into::into),
+            cause: cause.map(Into::into),
+            ..e
+        }
+    }
+
+    #[test]
+    fn a_takeover_of_a_lapsed_lease_displaces_nobody_and_a_live_steal_does() {
+        let displaced = |events: &[Event]| {
+            let refs: Vec<&Event> = events.iter().collect();
+            let (_, f) = holds(&refs);
+            f.iter().filter(|f| f.kind == "displaced-hold").count()
+        };
+        let acquired = ev(1, "2026-12-10T09:00:00Z", "a", "acquired", Some("x"));
+        let expired = ev(2, "2026-12-10T10:00:00Z", "a", "expired", Some("x"));
+        let stolen = ev(3, "2026-12-10T10:00:00Z", "b", "stolen", Some("x"));
+        // Recorded: `cause` names the expiry.
+        let recorded = [
+            acquired.clone(),
+            with(expired.clone(), Some("e1"), None),
+            with(stolen.clone(), Some("s1"), Some("e1")),
+        ];
+        assert_eq!(displaced(&recorded), 0);
+        // An older pact: the expiry written just before is the evidence.
+        assert_eq!(
+            displaced(&[acquired.clone(), expired.clone(), stolen.clone()]),
+            0
+        );
+        // A `--steal` of a live claim: no expiry before it.
+        assert_eq!(displaced(&[acquired.clone(), stolen.clone()]), 1);
+        // A recorded cause that is not an expiry outranks a nearby one.
+        let other = [
+            acquired,
+            with(expired, Some("e1"), None),
+            with(stolen, Some("s1"), Some("r9")),
+        ];
+        assert_eq!(displaced(&other), 1);
+    }
+
+    #[test]
+    fn a_waited_row_is_tied_to_its_acquire_by_cause_before_by_time() {
+        let waited = |line, at: &str, secs: f64, cause: Option<&str>| {
+            with(
+                Event {
+                    wait_secs: Some(secs),
+                    outcome: Some("acquired".into()),
+                    ..ev(line, at, "a", "waited", Some("x"))
+                },
+                None,
+                cause,
+            )
+        };
+        let events = [
+            ev(1, "2026-12-10T09:00:00Z", "b", "acquired", Some("x")),
+            refused(2, "2026-12-10T09:00:01Z", "a", "x", "b"),
+            ev(3, "2026-12-10T09:01:00Z", "b", "released", Some("x")),
+            with(
+                ev(4, "2026-12-10T09:01:00Z", "a", "acquired", Some("x")),
+                Some("acq"),
+                None,
+            ),
+            // Inside the 5s window, but it names another acquire.
+            waited(5, "2026-12-10T09:01:01Z", 3.0, Some("other")),
+            // Outside the window, and it names this one.
+            waited(6, "2026-12-10T09:01:09Z", 59.0, Some("acq")),
+        ];
+        let refs: Vec<&Event> = events.iter().collect();
+        let (w, _) = waits(&refs);
+        assert_eq!(w[0].recorded_secs, Some(59.0));
+    }
+
     #[test]
     fn a_refusal_then_an_acquire_is_a_measured_wait_and_three_are_a_storm() {
         let events = [
@@ -1050,6 +1167,7 @@ mod tests {
             in_reply_to: None,
             thread: None,
             handoff_from: None,
+            handoff_fields: Vec::new(),
         }
     }
 

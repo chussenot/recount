@@ -666,6 +666,7 @@ non-empty.
                    "closed": <rfc3339|null>,
                    "closed_from": "bead-closed" | "handoff" | "last-release" | null,
                    "handed_off": <rfc3339|null>, // first handoff; not a close
+                   "handoff_fields": [ "state", "evidence", "remaining", "acceptance" ], // those it carries; [] for free text
                    "added": <rfc3339|null>,      // `pact plan add` time
                    "merged": <rfc3339|null>,     // the first landing
                    "merged_from": "merged-row" | "mutex-note" | null,

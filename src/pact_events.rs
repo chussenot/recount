@@ -150,6 +150,11 @@ pub struct Event {
     // row an older pact wrote; recount then falls back to its inference.
     /// The row's durable id: survives a trim, where `line` does not.
     pub id: Option<String>,
+    /// The `id` of the row that made this one happen, written only by the
+    /// process that knew it (D13): `stolen` → `expired` on a takeover,
+    /// `waited` → the `acquired` that ended it, and a few more. A recorded
+    /// edge; recount prefers it to its own inference and never writes one.
+    pub cause: Option<String>,
     /// The workflow and the try at the bead, as the spawner declared them.
     pub run: Option<String>,
     pub attempt: Option<u32>,
@@ -353,6 +358,8 @@ struct Row {
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
+    cause: Option<String>,
+    #[serde(default)]
     run: Option<String>,
     #[serde(default)]
     attempt: Option<u32>,
@@ -412,6 +419,7 @@ fn parse_line(raw: &str, line: usize) -> Result<Event> {
         content_hash: row.content_hash,
         pact_version: row.pact_version,
         id: row.id,
+        cause: row.cause,
         run: row.run,
         attempt: row.attempt,
         expired_at: row.expired_at,
