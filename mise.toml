@@ -43,6 +43,12 @@ env = { MBX_CARGO_SHIM_MODE = "1" }
 # the one build that exists, and a two-way leg would be ceremony guarding
 # nothing.
 
+[env]
+# Machine-local settings, gitignored; .env.example lists them. recount itself
+# emits no telemetry: these reach the pact commands run in this checkout. A
+# missing .env loads nothing.
+_.file = ".env"
+
 [tasks.build]
 description = "Build the recount binary"
 run = "cargo build"

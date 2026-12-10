@@ -6,3 +6,6 @@
 .pact/*
 !.pact/events.jsonl
 !.pact/messages.jsonl
+
+# Machine-local environment, loaded by mise; .env.example is the template.
+.env
