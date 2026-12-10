@@ -403,7 +403,7 @@ pub(crate) fn analyse(
     );
     let closure = closure(plan_report.as_ref(), tracker.present, tracker.closed.len());
     if let Some(p) = plan_report.as_mut() {
-        p.outcome_figures = friction::outcomes::outcome_figures(p, tracker.present);
+        p.outcome_figures = friction::outcomes::outcome_figures(p, (&tracker).into());
     }
     findings.extend(friction::plan::findings(plan_report.as_ref(), &in_window));
     // Git is optional evidence (D18), bounded to the ledger rows analysed.
@@ -768,6 +768,9 @@ fn plan_digest(p: &friction::plan::PlanReport, w: &mut dyn Write) -> io::Result<
         o["abandoned"],
         o["open"]
     )?;
+    if let Some(note) = friction::outcomes::estimated_note(&p.outcome_figures) {
+        writeln!(w, "    {note}")?;
+    }
     let n = |src: &str| {
         p.beads
             .iter()

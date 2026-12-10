@@ -1267,7 +1267,11 @@ mod tests {
         assert_eq!(r.outcomes["merged-unverified"], 1);
         assert_eq!(r.outcomes["open"], 1);
 
-        let f = super::super::outcomes::outcome_figures(&r, true);
+        let read = |last: &str| super::super::outcomes::Tracker {
+            present: true,
+            last: Some(crate::model::parse_ts(last).unwrap()),
+        };
+        let f = super::super::outcomes::outcome_figures(&r, read("2026-12-08T10:00:00Z"));
         for o in OUTCOMES {
             assert_eq!(
                 f[o].value,
@@ -1286,7 +1290,7 @@ mod tests {
         assert_eq!(f["open"].coverage.as_ref().unwrap().observed, 0);
         assert!(f["open"].sources.contains(&"bead-closed"));
 
-        let f = super::super::outcomes::outcome_figures(&r, false);
+        let f = super::super::outcomes::outcome_figures(&r, Default::default());
         assert_eq!(
             f["open"].kind,
             Kind::Estimated,
@@ -1294,6 +1298,26 @@ mod tests {
         );
         assert!(!f["open"].sources.contains(&"bead-closed"));
         assert_eq!(f["closed-unmerged"].kind, Kind::Estimated, "even a zero");
+
+        // Committed once and never updated: present, but it ends before
+        // either bead began, so it saw nothing that could rule out a close.
+        let f = super::super::outcomes::outcome_figures(&r, read("2026-08-20T00:00:00Z"));
+        assert_eq!(
+            f["open"].kind,
+            Kind::Estimated,
+            "a stale export is not evidence"
+        );
+        assert!(!f["open"].sources.contains(&"bead-closed"));
+        assert!(f["open"]
+            .limitations
+            .iter()
+            .any(|l| l.contains("before 2 bead(s) first became active")));
+        let note = super::super::outcomes::estimated_note(&f).unwrap();
+        assert!(note.starts_with("estimated, not recorded: verified-merged, merged-unverified, closed-unmerged, abandoned, open — "), "{note}");
+        assert!(
+            note.contains("ends at 2026-08-20"),
+            "the digest says why: {note}"
+        );
     }
 
     #[test]

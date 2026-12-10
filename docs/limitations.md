@@ -171,7 +171,11 @@ ledger's worktrees are still alive.
   says which, and `plan.outcome_figures` states each count's kind and how many
   of its beads a recorded row decided. `closed-unmerged`, `abandoned` and
   `open` rest on a close not being recorded: without the tracker's export they
-  are `estimated`, even at zero.
+  are `estimated`, even at zero, and so they are when the export ends before
+  some bead first became active. The export's freshness is judged from its own
+  last row; a live export that simply has no row after a bead's claim is taken
+  at its word, so a close made in a different clone of the tracker and never
+  exported is still missed.
 - **A passing merge verification is only that.** A `verified` verdict says the
   command given to `pact merge --verify` passed on the merged result. It is not
   a statement about the work.
