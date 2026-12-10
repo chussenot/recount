@@ -371,6 +371,41 @@ From those:
 - **merge lag** is first landing − close. Its kind follows the close: derived
   from a tracker close, estimated from a handoff or a last release, and its
   `sources` name both.
+- An **outcome** per bead, decided by the first record that applies:
+  `verified-merged` (a `merged` row whose verify command passed),
+  `merged-unverified` (landed without a passing command, or known only from a
+  mutex note), `closed-unmerged` (closed in the tracker or handed off, never
+  landed), `abandoned` (no landing and no close, and the last hold expired or
+  was reclaimed, or the last merge was reverted), `open` (none of these).
+  `outcome_why` names the record. `plan.outcomes` counts them, and
+  `plan.outcome_figures` states each count as a figure: its kind is the
+  weakest record behind a bead in it, and its coverage says how many of those
+  beads a recorded row decided rather than the absence of one. The last three
+  outcomes rest on a close *not* being recorded, which only the tracker's
+  export can rule out, so without it they are `estimated`, even at zero. An
+  export that is present but ends before a bead first became active saw
+  nothing of that bead — a committed copy nobody updated reads exactly so —
+  and makes those counts `estimated` as well, with a limitation naming its
+  last row and how many beads it missed. It also fires on a live export: bd's
+  audit sidecar records closes and not claims, so a bead started after the
+  latest close is unseen by any export, stale or not, and its `open` is an
+  estimate until something closes after it. With
+  merges known only from mutex notes, which carry no verdict, the two merge
+  outcomes are estimated too. `friction --compare` carries these figures, so a
+  delta between a run with the tracker and one without says it is not like
+  for like.
+- A **handoff edge** per `pact handoff` (`plan.handoffs`): the bead it came
+  from, the bead whose thread it was posted to, its form (`structured` when
+  it carries any of `--state`, `--evidence`, `--remaining`, `--accept`, else
+  `free-text`; presence only, never graded), and what the receiver did: its
+  first recorded `read` of it and the seconds from the send to that read and to
+  the receiving bead's first ledger row. The receiver is the agent of that first
+  row; an orchestrator reading the thread is listed in `also_read_by`, because
+  relaying a handoff is not receiving it. No `read` row is unknown, not unread
+  (an MCP read and a pact before 0.19 write none). A receiver whose first row
+  came before the send has no interval, never a negative one. This is the unit
+  of the study's Experiment D, and the digest prints counts only: one run says
+  nothing about which form works better.
 - A **wave** runs from its earliest bead start to its latest bead becoming
   available. The gap to the next wave is negative when they overlapped, and the
   digest prints it as `overlap`.
@@ -403,6 +438,8 @@ WAVES AND BEADS (plan.json written 2026-12-08T07:55:00Z; 5 planned, 6 with ledge
      3   1/1   2026-12-08T10:28:00Z        22m          15m  p-g
      4   1/1   2026-12-08T11:05:00Z        40m            —  
   longest lease windows (first row → close; a lower bound on the work when leases are taken late): p-b 40m · p-d 35m · p-x 35m · p-a 21m · p-c 20m
+  outcomes: 0 verified-merged · 6 merged-unverified · 0 closed-unmerged · 0 abandoned · 0 open
+    estimated, not recorded: verified-merged, merged-unverified, closed-unmerged, abandoned, open — some merges are known only from a merge-mutex note, which records no verdict: a verified landing among them counts as merged-unverified — the tracker's export (.beads/interactions.jsonl) is absent: a bead closed in the tracker without a handoff counts as open or abandoned here
   close times: 0 from the tracker (bead-closed), 4 estimated from a handoff, 2 estimated from the last release, 0 with no closure evidence
   ready to first observed activity ≥ 10m: 2 bead(s), median 1h05m, longest 1h05m (p-c) — not a dispatch delay; each bead's figure says derived or estimated
   merge lag ≥ 10m: 2 bead(s), median 1h10m, longest 1h10m (p-b) — from the close; estimated where the close is

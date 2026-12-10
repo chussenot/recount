@@ -36,6 +36,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use super::figure::Figure;
+use super::outcomes::OUTCOMES;
 use super::{human, Category, Cause, Confidence, Evidence, Finding, EVIDENCE_CAP};
 use crate::pact_events::Event;
 use crate::pact_messages::Message;
@@ -48,7 +49,7 @@ pub const MERGE_LAG_MIN_SECS: i64 = 600;
 /// An identity writing from this many worktrees is acting for others.
 pub const PROXY_WORKTREES: usize = 3;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct BeadRow {
     pub bead: String,
     pub wave: Option<u32>,
@@ -163,6 +164,14 @@ pub struct PlanReport {
     pub merges: usize,
     /// Outcome → beads, over every bead in the report.
     pub outcomes: BTreeMap<&'static str, usize>,
+    /// The same counts as figures, so a comparison can carry their evidence:
+    /// each outcome's kind is the weakest record that decided a bead in it,
+    /// and its coverage says how many of them a recorded row decided rather
+    /// than the absence of one. Filled by [`outcome_figures`] once the caller
+    /// knows whether the tracker's export was read.
+    pub outcome_figures: BTreeMap<&'static str, Figure>,
+    /// Every handoff as an edge to the bead it was posted to ([`super::handoff`]).
+    pub handoffs: Vec<super::handoff::Handoff>,
     pub critical_path: Vec<PathStep>,
     pub critical_path_note: &'static str,
 }
@@ -556,16 +565,7 @@ pub fn analyse(
     };
     let critical_path = critical_path(&beads);
     let outcomes: BTreeMap<&'static str, usize> = {
-        let mut m: BTreeMap<&'static str, usize> = [
-            "verified-merged",
-            "merged-unverified",
-            "closed-unmerged",
-            "abandoned",
-            "open",
-        ]
-        .into_iter()
-        .map(|k| (k, 0))
-        .collect();
+        let mut m: BTreeMap<&'static str, usize> = OUTCOMES.into_iter().map(|k| (k, 0)).collect();
         for b in beads.values() {
             *m.entry(b.outcome).or_default() += 1;
         }
@@ -579,6 +579,8 @@ pub fn analyse(
         unplanned,
         merges,
         outcomes,
+        outcome_figures: BTreeMap::new(),
+        handoffs: Vec::new(),
         critical_path,
         critical_path_note: "estimated: follows the plan's dependency edges (and handoff threads) back from the last bead with a dependency to become available, taking at each step the dependency that became available latest. Dependencies outside the plan, and any limit on how many beads ran at once, are not visible to it.",
     })
@@ -1204,6 +1206,121 @@ mod tests {
         );
         // "o" wrote from two worktrees only: not a shared-identity finding.
         assert!(!f.iter().any(|f| f.kind == "shared-identity"));
+    }
+
+    #[test]
+    fn outcome_figures_estimate_what_rests_on_a_missing_record() {
+        use crate::friction::figure::Kind;
+        // a: landed by a merge-mutex note only; b: held and released, no close.
+        let events = [
+            ev(
+                1,
+                "2026-12-08T08:00:00Z",
+                "o",
+                "acquired",
+                "x",
+                Some("a"),
+                "wt/a",
+                "",
+            ),
+            ev(
+                2,
+                "2026-12-08T08:10:00Z",
+                "o",
+                "released",
+                "x",
+                Some("a"),
+                "wt/a",
+                "",
+            ),
+            ev(
+                3,
+                "2026-12-08T08:30:00Z",
+                "o",
+                "acquired",
+                ".pact/internal/merge-to-main",
+                Some("a"),
+                "main",
+                "merging wt/a into main",
+            ),
+            ev(
+                4,
+                "2026-12-08T09:30:00Z",
+                "o",
+                "acquired",
+                "y",
+                Some("b"),
+                "wt/b",
+                "",
+            ),
+            ev(
+                5,
+                "2026-12-08T09:40:00Z",
+                "o",
+                "released",
+                "y",
+                Some("b"),
+                "wt/b",
+                "",
+            ),
+        ];
+        let refs: Vec<&Event> = events.iter().collect();
+        let p = plan();
+        let r = analyse(&refs, &[], Some(&p), 7200, &BTreeMap::new(), &[]).unwrap();
+        assert_eq!(r.outcomes["merged-unverified"], 1);
+        assert_eq!(r.outcomes["open"], 1);
+
+        let read = |last: &str| super::super::outcomes::Tracker {
+            present: true,
+            last: Some(crate::model::parse_ts(last).unwrap()),
+        };
+        let f = super::super::outcomes::outcome_figures(&r, read("2026-12-08T10:00:00Z"));
+        for o in OUTCOMES {
+            assert_eq!(
+                f[o].value,
+                Some(r.outcomes[o].into()),
+                "{o}: the figure is the count"
+            );
+        }
+        assert_eq!(
+            f["verified-merged"].kind,
+            Kind::Estimated,
+            "a mutex note records no verdict: zero verified landings is not known"
+        );
+        assert_eq!(f["merged-unverified"].kind, Kind::Estimated);
+        assert_eq!(f["merged-unverified"].sources, ["mutex-note", "plan.json"]);
+        assert_eq!(f["open"].kind, Kind::Derived, "the tracker was read");
+        assert_eq!(f["open"].coverage.as_ref().unwrap().observed, 0);
+        assert!(f["open"].sources.contains(&"bead-closed"));
+
+        let f = super::super::outcomes::outcome_figures(&r, Default::default());
+        assert_eq!(
+            f["open"].kind,
+            Kind::Estimated,
+            "no tracker: a close cannot be ruled out"
+        );
+        assert!(!f["open"].sources.contains(&"bead-closed"));
+        assert_eq!(f["closed-unmerged"].kind, Kind::Estimated, "even a zero");
+
+        // Committed once and never updated: present, but it ends before
+        // either bead began, so it saw nothing that could rule out a close.
+        let f = super::super::outcomes::outcome_figures(&r, read("2026-08-20T00:00:00Z"));
+        assert_eq!(
+            f["open"].kind,
+            Kind::Estimated,
+            "a stale export is not evidence"
+        );
+        assert!(!f["open"].sources.contains(&"bead-closed"));
+        assert!(f["open"]
+            .limitations
+            .iter()
+            .any(|l| l.contains("before 2 bead(s) first became active")));
+        let note = super::super::outcomes::estimated_note(&f).unwrap();
+        assert!(note.starts_with("estimated, not recorded: verified-merged, merged-unverified, closed-unmerged, abandoned, open — "), "{note}");
+        assert!(
+            note.contains("ends at 2026-08-20"),
+            "the digest says why: {note}"
+        );
     }
 
     #[test]

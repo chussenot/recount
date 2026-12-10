@@ -393,7 +393,7 @@ pub(crate) fn analyse(
         .max()
         .unwrap_or_else(Utc::now);
     let declared = friction::declared_pauses(&context, window_end);
-    let plan_report = friction::plan::analyse(
+    let mut plan_report = friction::plan::analyse(
         &in_window,
         &msgs,
         plan,
@@ -402,6 +402,10 @@ pub(crate) fn analyse(
         &declared,
     );
     let closure = closure(plan_report.as_ref(), tracker.present, tracker.closed.len());
+    if let Some(p) = plan_report.as_mut() {
+        p.outcome_figures = friction::outcomes::outcome_figures(p, (&tracker).into());
+        p.handoffs = friction::handoff::edges(&msgs, &in_window, &p.beads);
+    }
     findings.extend(friction::plan::findings(plan_report.as_ref(), &in_window));
     // Git is optional evidence (D18), bounded to the ledger rows analysed.
     let first = in_window.iter().map(|e| e.at).min();
@@ -765,6 +769,9 @@ fn plan_digest(p: &friction::plan::PlanReport, w: &mut dyn Write) -> io::Result<
         o["abandoned"],
         o["open"]
     )?;
+    if let Some(note) = friction::outcomes::estimated_note(&p.outcome_figures) {
+        writeln!(w, "    {note}")?;
+    }
     let n = |src: &str| {
         p.beads
             .iter()
@@ -779,6 +786,9 @@ fn plan_digest(p: &friction::plan::PlanReport, w: &mut dyn Write) -> io::Result<
         n("last-release"),
         p.beads.iter().filter(|b| b.closed_from.is_none()).count()
     )?;
+    if let Some(line) = friction::handoff::digest(&p.handoffs) {
+        writeln!(w, "  {line}")?;
+    }
     let ready = spread(
         p.beads
             .iter()

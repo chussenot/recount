@@ -112,6 +112,34 @@ fn a_handoff_reports_which_structured_fields_it_carried() {
     assert_eq!(row["handoff_fields"], t["handoff"]["fields"]);
 }
 
+/// Experiment D's unit: the handoff as an edge, with the receiver's read and
+/// its first activity, both from rows pact wrote.
+#[test]
+fn a_handoff_edge_names_its_receivers_read_and_a_start_that_came_first() {
+    let t = &truth()["handoff_edge"];
+    let r = report(&fleet());
+    let edges = r["plan"]["handoffs"].as_array().unwrap();
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    let h = &edges[0];
+    for k in [
+        "from_bead",
+        "from_agent",
+        "to_bead",
+        "form",
+        "receiver",
+        "read_at",
+        "sent_to_read_secs",
+        "started_before",
+    ] {
+        assert_eq!(h[k], t[k], "{k}: {h}");
+    }
+    assert!(
+        h["sent_to_first_activity_secs"].is_null(),
+        "never negative: {h}"
+    );
+    assert_eq!(h["also_read_by"], serde_json::json!([]));
+}
+
 #[test]
 fn mail_after_a_left_row_is_confirmed() {
     let t = truth();

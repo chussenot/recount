@@ -404,11 +404,21 @@ input's absence costs, and what was found on real fleets.
   (runs, findings, plan beads, merges and outcomes, closure coverage, tokens,
   summed lease and transcript time per agent) and prints `a`, `b` and `b − a`
   for each. A value either export could not state stays `null`, and so does its
-  delta. A file that is not a friction export, or two exports of different
-  `schema`, is an error. The JSON is
+  delta. Every side carries the evidence behind its number: `kind`, `sources`
+  and `coverage`, copied from the figure where the export states one (closure
+  coverage, tokens, and each outcome count from `plan.outcome_figures`) and
+  fixed by the key's definition otherwise (a count of ledger rows is `derived`
+  from the `ledger`; a per-agent transcript sum covers the agents that had a
+  transcript). A row whose sides differ in kind or in coverage, or where an
+  export states no evidence for the key (an export from a recount before
+  `outcome_figures`), carries a `caution`, and the digest numbers it under
+  `not like for like`. A file that is not a friction export, or two exports of
+  different `schema`, is an error. The JSON is
   `{ "command": "friction-compare", "schema": 1, "a", "b", "a_window",
-  "b_window", "metrics": [ { "key", "a": { "value", "kind"? }, "b": { … },
-  "delta" } ] }`; `kind` is present on figure-valued keys. Changing the key
+  "b_window", "metrics": [ { "key", "a": { "value", "kind", "sources",
+  "coverage" }, "b": { … }, "delta", "caution" } ] }`; `kind` is `null` only
+  when an export states no evidence for the key, and `coverage` is `null` for a
+  count over the whole window that samples no population. Changing the key
   list is a schema change.
 
 The digest has up to eight sections: `FLEET EXECUTION` (per run: wall-clock,
@@ -691,6 +701,19 @@ non-empty.
       "merges": 6,
       "outcomes": { "verified-merged": 3, "merged-unverified": 1, "closed-unmerged": 0,
                     "abandoned": 1, "open": 2 },
+      "outcome_figures": { "verified-merged": <figure>, … },  // the same counts with
+                    // their kind, sources and coverage (beads a recorded row decided)
+      "handoffs": [ { "message": "pact-msg-…", "line": 1, "at": <rfc3339>,
+                      "from_bead": "p-a", "from_agent": "w1", "to_bead": "p-b",
+                      "form": "structured" | "free-text",
+                      "fields": [ "state", "evidence", "remaining", "acceptance" ],
+                      "receiver": "w2" | null,       // agent of to_bead's first row
+                      "read_at": <rfc3339|null>,     // its first `read` row; null = none recorded
+                      "sent_to_read_secs": <int|null>,
+                      "also_read_by": [ "orch" ],    // other agents' recorded reads
+                      "receiver_start": <rfc3339|null>,
+                      "sent_to_first_activity_secs": <int|null>,  // observed activity, not dispatch
+                      "started_before": false }, … ],  // first row before the send: no interval
       "critical_path": [ { "bead": "p-d", "start": <rfc3339|null>,
                            "available": <rfc3339|null> }, … ],  // last available first
       "critical_path_note": "estimated: …" },

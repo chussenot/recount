@@ -28,6 +28,10 @@ pub struct Closes {
     pub present: bool,
     /// bead → when it was last closed.
     pub closed: BTreeMap<String, DateTime<Utc>>,
+    /// The latest `created_at` of any row read, a close or not: how far the
+    /// export reaches. It cannot rule out a close for a bead that started
+    /// after it, which is what a committed but no longer updated export is.
+    pub last: Option<DateTime<Utc>>,
     /// Lines that did not parse.
     pub malformed: usize,
 }
@@ -64,6 +68,9 @@ pub fn read(path: &Path) -> Closes {
             out.malformed += 1;
             continue;
         };
+        if let Ok(at) = parse_ts(&row.created_at) {
+            out.last = out.last.max(Some(at));
+        }
         let Some(x) = row.extra else { continue };
         if x.field.as_deref() != Some("status")
             || x.new_value.as_ref().and_then(|v| v.as_str()) != Some("closed")
@@ -94,6 +101,10 @@ mod tests {
         assert!(c.present);
         assert_eq!(c.malformed, 1);
         assert_eq!(c.closed.keys().collect::<Vec<_>>(), ["fx-alp", "fx-gam"]);
+        assert!(
+            c.last >= c.closed.values().max().copied(),
+            "the export reaches at least to its last close"
+        );
     }
 
     #[test]
