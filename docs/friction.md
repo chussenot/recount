@@ -124,8 +124,8 @@ lease windows, and the interval from a bead being ready to its first observed
 activity. From pact 0.18: merge verdicts and verification time, reclaimed holds,
 and the context the run was under.
 
-**What would need instrumentation.** See [What pact would need to
-record](#what-pact-would-need-to-record).
+**What would need instrumentation.** See [What pact records since Phase 2, and what is still
+inferred](#what-pact-records-since-phase-2-and-what-is-still-inferred).
 
 **What cannot be known from these records:**
 
@@ -230,7 +230,10 @@ usage at all; without any, the figures are `null`.
 ### Attempts, progress and stalls
 
 An attempt is one agent on one bead: from its first ledger row naming the bead
-to its last row before it names another or falls silent for `--gap`. Each row
+to its last row before it names another or falls silent for `--gap`. Where the
+rows carry the `attempt` the spawner declared (`PACT_ATTEMPT`, pact Phase 2),
+that number decides instead of the silence: a resumed session is the same
+attempt however long it was quiet, and `declared` says so. Each row
 of `attempts` gives its commits (from git), the files it wrote and the test or
 check commands it ran (from its transcript), and its longest quiet stretch: the
 longest time with no write, no test run and no commit.
@@ -432,7 +435,7 @@ WAVES AND BEADS (plan.json written 2026-12-08T07:55:00Z; 5 planned, 6 with ledge
 | `retry-storm` | coordination | ledger | CONFIRMED | three or more refusals in one wait (pact's `--check retry-storm` counts the same rows) | one or two refusals |
 | `abandoned-wait` | waiting | ledger | POSSIBLE | refused, never acquired in the window | a refusal of a lease the agent itself held: that is `self-refusal`, and the "holder" it waited on was itself |
 | `expired-hold` | coordination | ledger | CONFIRMED (dead time estimated) | a lease expired instead of being released; one finding per departing holder | — |
-| `displaced-hold` | coordination | ledger | CONFIRMED | a steal or a force-release | — |
+| `displaced-hold` | coordination | ledger | CONFIRMED | a steal of a live claim or a force-release; taking over a lapsed lease is not one | — |
 | `slow-read` | waiting | messages + receipts | CONFIRMED | mail read ten minutes or more after it was sent | faster reads |
 | `unread-mail` | coordination | messages + receipts | CONFIRMED, or POSSIBLE if the recipient later wrote to the sender | a receipt exists and does not list the message | a message answered by `in_reply_to` |
 | `mail-after-exit` | coordination | messages + ledger | STRONG, CONFIRMED if the receipt lacks it | mail to a recipient after its last recorded activity | recipients with later activity |
@@ -527,39 +530,41 @@ pact.
 | displaced holds | millrace 20, pact 9 | agent behaviour | `lease sweep --suspect` over `--steal`, as recount's own annex already says |
 | slow or missing reads | recount: 13 min on the message that redesigned the join; one report never read | unattributed | surface unread mail in the output of the recipient's next `lease acquire`, where agents already look |
 
-## What pact would need to record
+## What pact records since Phase 2, and what is still inferred
 
-The smallest backward-compatible additions that would turn an inference into a
-measurement. Each is an optional field or row, ignored by every reader that does
-not know it.
+pact's Phase 2 rows turn several inferences into recorded facts. No pact
+release writes them yet: 0.18.0 does not, and the first release after it will.
+recount tells them apart by the fields a row has, never by its `pact_version`,
+because a development build between the two still stamps 0.18.0. It prefers
+each recorded row and falls back to its inference on a ledger written before
+it. On an older ledger the reports are unchanged, with two exceptions: a
+`stolen` right after an `expired` on the same path now reads as a takeover
+rather than a `displaced-hold`, and the JSON gains fields that are `null` or
+empty there (`declared`, `handoff_fields`):
 
-1. **A read event in the ledger.** Read state lives in `.pact/read/`, local by
-   default, so read latency is measurable on one repository in eight. An
-   append-only `{"kind":"read","message_id":…}` row on `pact msg read` would
-   make it measurable everywhere, and committed with the ledger.
-2. **An explicit departure.** "After its last recorded activity" is the
-   inference behind every `*-after-exit` finding. A `{"kind":"left"}` row written
-   by `pact lease release --all` would make the exit recorded rather than
-   inferred.
-3. **The expiry instant on an `expired` row.** recount now ends the hold at the
-   last acquire or renew plus `ttl_secs` and keeps the row's time as when it was
-   noticed; a recorded instant would remove the reconstruction.
-4. **The dependency a wait was for.** The run critical path is built from lease
-   waits alone. `bead` is stamped, and a handoff in thread `bead:<id>` already
-   names the bead it unblocks, which is what the bead critical path follows.
-   Nothing joins a *refusal* to a bead dependency: a `blocked_on` bead on a
-   refused row would.
-5. **A close row for every bead.** recount now reads bd's own record of a close
-   from `.beads/interactions.jsonl`, which exists only when bd's audit trail was
-   on during the work. Without it a close is a handoff or a last release, both
-   estimates. A row written when bd closes the bead would make every close
-   recorded whatever bd's configuration.
+| Recorded by pact | recount uses it for | Without it |
+|---|---|---|
+| `waited` (`wait_secs`, `outcome`) | `lease-wait` is the command's own measurement, cited as "in one --wait"; its retries are not a `retry-storm` | refusal paired with the later acquire; three refusals read as a storm |
+| `left` | a `*-after-exit` delivery after the recipient's `left` is CONFIRMED | STRONG: "after its last recorded activity" |
+| `read` with a `message_id` | a read the receipts on this machine do not know about | unknown |
+| `expired_at` | the end of an expired hold | last acquire or renew plus `ttl_secs` |
+| `attempt` | where attempts split | a new bead or a silence of `--gap` |
+| `id` | `explain --event-id` | the line number, which a trim moves |
+| `cause` on `stolen` | a `stolen` whose `cause` is an `expired` row took over a lapsed lease: no `displaced-hold`, and the wait it ended "took it over" | an `expired` row on the same path at most a second before it, which pact writes before every takeover and never before a live `--steal` |
+| `cause` on `waited` | the `waited` row that belongs to an acquire, whatever their timestamps | the same agent's `waited` on the same path within 5 seconds |
+| `handoff_state`, `handoff_evidence`, `handoff_remaining`, `handoff_acceptance` on a handoff | the bead row's `handoff_fields`: which ones its first handoff carries, presence only | `[]`: a free-text handoff, not a worse one |
 
-Recorded by pact 0.18 and read since, so off this list: the merge verdict and
-verification time (`merged` rows), the bead each merged branch belonged to, a
-reclaimed lease and whom it displaced, how long a refused path's holder had
-left, the context a run was under (`context` rows), and beads added to the plan
-(`additions`).
+Still inferred, and why:
+
+1. **The dependency a wait was for.** `holder_bead` now names the bead the holder
+   was on, but nothing says the waiter's bead depended on it; the run critical
+   path is still built from lease waits alone.
+2. **A close for every bead.** That stays the tracker's
+   (`.beads/interactions.jsonl`), on purpose; without its audit trail a close is
+   a handoff or a last release, both estimates.
+3. **Dispatch.** pact has deferred its `dispatched` row, so recount reports
+   `ready_to_first_observed_activity`, an interval inferred from the bead's
+   first row, and no dispatch delay at all.
 
 `harness_subagent` needs no schema change, only adoption. It appears on none of
 the 971 rows in pact's own ledger, the 242 written by 0.16 and 0.17 included, so
