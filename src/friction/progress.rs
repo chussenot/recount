@@ -363,7 +363,14 @@ pub fn progress(
             longest_quiet_secs: None,
             quiet_calls: None,
         };
-        if !own.is_empty() {
+        // A transcript says "nothing written" only for a window it covers: one
+        // that ended before the attempt began, or started after it, says
+        // nothing about it, and its counts stay unknown.
+        let covered = own.iter().any(|s| {
+            let st = &s.activity.stamps;
+            st.iter().any(|t| *t <= a.end) && st.iter().any(|t| *t >= a.start)
+        });
+        if covered {
             let writes = calls.iter().filter(|(_, c)| c.writes()).count();
             let tests = calls
                 .iter()
@@ -490,6 +497,8 @@ mod tests {
             attribution: "test".into(),
             file: format!("{agent}.jsonl"),
             activity: Activity {
+                // A real transcript stamps every line; these stand in for them.
+                stamps: calls.iter().map(|c| c.ts).collect(),
                 calls,
                 ..Default::default()
             },
@@ -527,6 +536,21 @@ mod tests {
             })
             .collect();
         assert_eq!(got, [("p-1", 0, 10), ("p-2", 20, 20), ("p-2", 300, 300)]);
+    }
+
+    #[test]
+    fn a_transcript_that_ends_before_an_attempt_leaves_its_signals_unknown() {
+        let ev = [
+            row(1, "late", 100, Some("p-1")),
+            row(2, "late", 160, Some("p-1")),
+        ];
+        let refs: Vec<&Event> = ev.iter().collect();
+        let s = [session("late", vec![call(10, "Edit", "src/a.rs")])];
+        let p = progress(&refs, &s, &Err("no git".into()), 7200);
+        let r = &p.attempts[0];
+        assert_eq!(r.files_written, None, "not zero: no line covers it");
+        assert_eq!(r.test_runs, None);
+        assert_eq!(r.longest_quiet_secs, None);
     }
 
     #[test]

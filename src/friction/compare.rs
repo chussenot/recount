@@ -114,14 +114,19 @@ fn side(doc: &Value, how: &How) -> Side {
             None,
         ),
         How::Sum(p, field) => {
-            let vals: Vec<f64> = doc
-                .pointer(p)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|r| r.get(*field).and_then(Value::as_f64))
-                .collect();
-            ((!vals.is_empty()).then(|| vals.iter().sum()), None)
+            // One unknown row makes the total unknown: summing the rest would
+            // report a smaller number as if it were complete.
+            let vals: Option<Vec<f64>> =
+                doc.pointer(p).and_then(Value::as_array).and_then(|rows| {
+                    rows.iter()
+                        .map(|r| r.get(*field).and_then(Value::as_f64))
+                        .collect()
+                });
+            (
+                vals.filter(|v: &Vec<f64>| !v.is_empty())
+                    .map(|v| v.iter().sum()),
+                None,
+            )
         }
     };
     Side { value, kind }
@@ -194,4 +199,29 @@ pub fn digest(c: &Comparison, w: &mut dyn std::io::Write) -> std::io::Result<()>
         w,
         "\n  unknown is not zero: a key either side could not state has no delta"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sum_with_one_unknown_row_is_unknown_not_partial() {
+        let sum = |doc: Value| side(&doc, &How::Sum("/agents", "tool_secs")).value;
+        let doc = |rows: Value| serde_json::json!({ "agents": rows });
+        assert_eq!(
+            sum(doc(
+                serde_json::json!([{"tool_secs": 100}, {"tool_secs": 50}])
+            )),
+            Some(150.0)
+        );
+        assert_eq!(
+            sum(doc(
+                serde_json::json!([{"tool_secs": 100}, {"tool_secs": null}])
+            )),
+            None
+        );
+        assert_eq!(sum(doc(serde_json::json!([]))), None, "no agents: unknown");
+        assert_eq!(sum(serde_json::json!({})), None, "no key: unknown");
+    }
 }
