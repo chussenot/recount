@@ -2,6 +2,17 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## 0.6.0 - 2026-12-10
+#### Features
+- (**friction**) add the policy module the report reads - (2212b86) - Clement Hussenot
+- (**friction**) report the policy.* context in force - (31a1746) - Clement Hussenot
+#### Miscellaneous Chores
+- (**pact**) coordination log - (01a814b) - Clement Hussenot
+- (**pact**) coordination log - (89abc5e) - Clement Hussenot
+- Configure pact for OTEL output - (f3702f4) - Clement Hussenot
+
+- - -
+
 ## 0.5.0 - 2026-12-10
 #### Features
 - (**friction**) handoffs as edges, with the receiver's read and first activity - (01618a8) - Claude, *Claude Opus 5.5*
