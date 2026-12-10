@@ -420,7 +420,8 @@ pub(crate) fn analyse(
     findings.extend(progress.findings);
     let mut findings = friction::corroborate(findings);
     friction::label(&mut findings);
-    let runs = friction::runs(&in_window, args.gap.num_seconds(), &waits);
+    let mut runs = friction::runs(&in_window, args.gap.num_seconds(), &waits);
+    friction::path::adopt_plan_path(&mut runs, plan_report.as_ref(), &waits);
 
     let agents = agent_rows(
         &runs,
@@ -940,13 +941,38 @@ fn digest(r: &Report, timeline: bool, w: &mut dyn Write) -> io::Result<()> {
             friction::human(run.agent_span_secs),
             run.peak_concurrency
         )?;
+        let cp = &run.critical_path;
         writeln!(
             w,
-            "         last to finish: {} · critical path {}: {}",
+            "         last to finish: {} · critical path {}{}: {}",
             run.completion_order.last().map_or("—", String::as_str),
-            run.critical_path.status,
-            run.critical_path.chain.join(" ← ")
+            cp.status,
+            cp.basis.map_or(String::new(), |b| format!(" ({b})")),
+            if cp.beads.is_empty() {
+                cp.chain.join(" ← ")
+            } else {
+                cp.beads.join(" ← ")
+            }
         )?;
+        if let Some(a) = &cp.accounting {
+            let f = |x: &friction::figure::Figure| {
+                x.value
+                    .as_ref()
+                    .and_then(|n| n.as_f64())
+                    .map_or("unknown".into(), |s| friction::human(s.round() as i64))
+            };
+            writeln!(
+                w,
+                "         on that path: {} · work {} · wait {} · unattributed {} · start delay {} · merge delay {} ({})",
+                f(&a.duration),
+                f(&a.work),
+                f(&a.wait),
+                f(&a.unattributed),
+                f(&a.start_delay),
+                f(&a.merge_delay),
+                format!("{:?}", a.duration.kind).to_lowercase()
+            )?;
+        }
         let v = &run.verification;
         match &v.verdicts {
             Some(by) => {

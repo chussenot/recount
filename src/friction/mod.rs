@@ -28,6 +28,7 @@ pub mod figure;
 pub mod handoff;
 pub mod ledger;
 pub mod outcomes;
+pub mod path;
 pub mod plan;
 pub mod policy;
 pub mod progress;
@@ -419,11 +420,15 @@ pub fn rank(findings: &mut [Finding]) {
 pub const EVIDENCE_CAP: usize = 5;
 
 /// A run: a burst of ledger activity separated from the next by a gap of at
-/// least `gap`. A committed ledger accumulates months of runs, and the
-/// wall-clock of a fleet is only meaningful inside one.
+/// least `gap`, or by a row stamped with a different pact run id. A committed
+/// ledger accumulates months of runs, and the wall-clock of a fleet is only
+/// meaningful inside one.
 #[derive(Debug, Clone, Serialize)]
 pub struct Run {
     pub index: usize,
+    /// The pact run id (`PACT_RUN`) its rows carry; `null` for rows that carry
+    /// none (pact before 0.20, or a shell without `PACT_RUN`).
+    pub run: Option<String>,
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
     pub wall_secs: i64,
@@ -537,27 +542,43 @@ pub struct Span {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CriticalPath {
-    /// `estimated` when lease waits chain into the last finisher, otherwise
-    /// `unavailable`. Never `measured`: the ledger records no task dependencies.
+    /// `estimated` when a path was built, otherwise `unavailable`. Never
+    /// `measured`: no record states a critical path.
     pub status: &'static str,
-    /// Last finisher first, then the holders it waited on, and so on.
+    /// What the path was built from: `ledger-waits` (this run's recorded lease
+    /// waits) or `plan-edges` (reconstructed from the plan's dependency edges,
+    /// used only when no lease wait chains into the last finisher). `null` when
+    /// unavailable.
+    pub basis: Option<&'static str>,
+    /// Last finisher first, then the holders it waited on, and so on. On a
+    /// `plan-edges` path, the first agent of each bead, last bead first.
     pub chain: Vec<String>,
+    /// The beads on a `plan-edges` path, last first; empty otherwise.
+    pub beads: Vec<String>,
     pub note: String,
+    /// Work, wait and unattributed time along the path; `null` when unavailable.
+    pub accounting: Option<path::Accounting>,
 }
 
-/// Split events (already filtered to the window) into runs at gaps ≥ `gap_secs`.
+/// Split events (already filtered to the window) into runs at gaps ≥
+/// `gap_secs`, and wherever a row names a pact run id other than the one the
+/// current run carries. A row with no run id never starts a run by itself.
 pub fn runs(events: &[&Event], gap_secs: i64, waits: &[ledger::Wait]) -> Vec<Run> {
     let mut sorted: Vec<&Event> = events.to_vec();
     sorted.sort_by_key(|e| (e.at, e.line));
     let mut out: Vec<Run> = Vec::new();
     let mut chunk: Vec<&Event> = Vec::new();
+    let mut current: Option<&str> = None;
     for e in sorted {
         if let Some(prev) = chunk.last() {
-            if (e.at - prev.at).num_seconds() >= gap_secs {
+            let new_id = matches!((current, e.run.as_deref()), (Some(c), Some(r)) if c != r);
+            if new_id || (e.at - prev.at).num_seconds() >= gap_secs {
                 out.push(build_run(out.len() + 1, &chunk, waits));
                 chunk.clear();
+                current = None;
             }
         }
+        current = current.or(e.run.as_deref());
         chunk.push(e);
     }
     if !chunk.is_empty() {
@@ -596,9 +617,10 @@ fn build_run(index: usize, events: &[&Event], waits: &[ledger::Wait]) -> Run {
     let mut order: Vec<(&String, &Span)> = agents.iter().collect();
     order.sort_by_key(|(name, s)| (s.last, (*name).clone()));
     let completion_order: Vec<String> = order.iter().map(|(n, _)| (*n).clone()).collect();
-    let critical_path = critical_path(&completion_order, waits, start, end);
+    let critical_path = critical_path(&completion_order, &agents, waits, start, end);
     Run {
         index,
+        run: events.iter().find_map(|e| e.run.clone()),
         start,
         end,
         wall_secs: (end - start).num_seconds(),
@@ -632,21 +654,28 @@ pub fn peak(spans: impl Iterator<Item = (DateTime<Utc>, DateTime<Utc>)>) -> usiz
 
 /// Follow lease waits backwards from the last finisher: it waited on a holder,
 /// who may have waited on another. The ledger records no task dependencies, so
-/// this is the only dependency evidence there is, and the path is an estimate.
+/// this is the only dependency evidence the run itself has, and the path is an
+/// estimate. [`path::adopt_plan_path`] falls back to the plan when it finds none.
 fn critical_path(
     order: &[String],
+    agents: &BTreeMap<String, Span>,
     waits: &[ledger::Wait],
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> CriticalPath {
+    let unavailable = |chain: Vec<String>, note: &str| CriticalPath {
+        status: "unavailable",
+        basis: None,
+        chain,
+        beads: Vec::new(),
+        note: note.into(),
+        accounting: None,
+    };
     let Some(last) = order.last() else {
-        return CriticalPath {
-            status: "unavailable",
-            chain: Vec::new(),
-            note: "no agent activity in this run".into(),
-        };
+        return unavailable(Vec::new(), "no agent activity in this run");
     };
     let mut chain = vec![last.clone()];
+    let mut used: Vec<Interval> = Vec::new();
     let mut seen: BTreeSet<String> = chain.iter().cloned().collect();
     let mut current = last.clone();
     while let Some(w) = waits
@@ -660,26 +689,41 @@ fn critical_path(
         if !seen.insert(holder.clone()) {
             break;
         }
+        used.push((w.start, w.end));
         chain.push(holder.clone());
         current = holder;
     }
-    if chain.len() > 1 {
-        CriticalPath {
-            status: "estimated",
+    if chain.len() < 2 {
+        return unavailable(
             chain,
-            note: "built from lease waits only: each agent in the chain waited on a path the \
-                   next one held. Task dependencies and dispatch order are not in the ledger, so \
-                   a dependency that never touched a lease is invisible here"
-                .into(),
-        }
-    } else {
-        CriticalPath {
-            status: "unavailable",
-            chain,
-            note: "the last agent to finish never waited on a lease in this run, and the ledger \
-                   records no other dependency; the critical path cannot be reconstructed"
-                .into(),
-        }
+            "the last agent to finish never waited on a lease in this run, and the ledger \
+             records no other dependency; the critical path cannot be reconstructed",
+        );
+    }
+    let steps: Vec<path::Step> = chain
+        .iter()
+        .filter_map(|a| agents.get(a))
+        .map(|s| path::Step {
+            start: Some(s.first),
+            work_end: Some(s.last),
+            ..Default::default()
+        })
+        .collect();
+    CriticalPath {
+        status: "estimated",
+        basis: Some("ledger-waits"),
+        accounting: Some(path::account(
+            &steps,
+            &used,
+            figure::Kind::Estimated,
+            &["ledger"],
+        )),
+        chain,
+        beads: Vec::new(),
+        note: "built from lease waits only: each agent in the chain waited on a path the \
+               next one held. Task dependencies and dispatch order are not in the ledger, so \
+               a dependency that never touched a lease is invisible here"
+            .into(),
     }
 }
 
@@ -789,6 +833,265 @@ mod tests {
         let hold = f.iter().find(|f| f.kind == "expired-hold").unwrap();
         assert_eq!(hold.estimated_secs, Some(30 * 60));
         assert!(hold.evidence.iter().any(|e| e.detail.contains("w waited")));
+    }
+
+    fn with_run(mut e: Event, run: Option<&str>) -> Event {
+        e.run = run.map(Into::into);
+        e
+    }
+
+    #[test]
+    fn a_new_run_id_starts_a_new_run_even_without_a_gap() {
+        let events = [
+            with_run(
+                ev(1, "2026-12-10T21:49:00Z", "w1", "acquired", Some("x")),
+                Some("r1"),
+            ),
+            with_run(
+                ev(2, "2026-12-10T21:51:48Z", "o", "released", Some("m")),
+                Some("r1"),
+            ),
+            // Eleven minutes later, well under the 2 h gap: the next run.
+            with_run(
+                ev(3, "2026-12-10T22:02:50Z", "o", "context", None),
+                Some("r2"),
+            ),
+            with_run(
+                ev(4, "2026-12-10T22:03:36Z", "w2", "acquired", Some("y")),
+                Some("r2"),
+            ),
+        ];
+        let refs: Vec<&Event> = events.iter().collect();
+        let r = runs(&refs, 7200, &[]);
+        assert_eq!(r.len(), 2);
+        assert_eq!(
+            (r[0].run.as_deref(), r[1].run.as_deref()),
+            (Some("r1"), Some("r2"))
+        );
+        assert_eq!(r[1].start, parse_ts("2026-12-10T22:02:50Z").unwrap());
+        assert!(
+            !r[1].agents.contains_key("w1"),
+            "no evidence crosses the boundary"
+        );
+    }
+
+    #[test]
+    fn legacy_rows_without_a_run_id_split_on_silence_only() {
+        let events = [
+            ev(1, "2026-08-19T07:00:00Z", "a", "acquired", Some("x")),
+            ev(2, "2026-08-19T07:10:00Z", "b", "acquired", Some("y")),
+            ev(3, "2026-08-19T07:20:00Z", "a", "released", Some("x")),
+        ];
+        let refs: Vec<&Event> = events.iter().collect();
+        let r = runs(&refs, 7200, &[]);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].run, None);
+        assert_eq!(r[0].wall_secs, 1200);
+    }
+
+    #[test]
+    fn several_run_ids_in_one_continuous_session_are_separate_runs() {
+        // One agent and one harness session, rows a minute apart, three ids in
+        // turn; a row with no id stays in the run it falls inside.
+        let mut events = [
+            with_run(
+                ev(1, "2026-12-10T22:00:00Z", "o", "acquired", Some("x")),
+                Some("r1"),
+            ),
+            with_run(
+                ev(2, "2026-12-10T22:01:00Z", "o", "released", Some("x")),
+                Some("r1"),
+            ),
+            with_run(
+                ev(3, "2026-12-10T22:02:00Z", "o", "acquired", Some("y")),
+                Some("r2"),
+            ),
+            with_run(
+                ev(4, "2026-12-10T22:03:00Z", "o", "acquired", Some(".beads/")),
+                None,
+            ),
+            with_run(
+                ev(5, "2026-12-10T22:04:00Z", "o", "released", Some("y")),
+                Some("r2"),
+            ),
+            with_run(
+                ev(6, "2026-12-10T22:05:00Z", "o", "acquired", Some("z")),
+                Some("r1"),
+            ),
+        ];
+        for e in &mut events {
+            e.harness_session = Some("s".into());
+        }
+        let refs: Vec<&Event> = events.iter().collect();
+        let r = runs(&refs, 7200, &[]);
+        let ids: Vec<_> = r.iter().map(|r| (r.run.as_deref(), r.events)).collect();
+        assert_eq!(ids, [(Some("r1"), 2), (Some("r2"), 3), (Some("r1"), 1)]);
+    }
+
+    /// a (wt/a) then b (wt/b, depends on a), each merged by `o` through the
+    /// mutex; `o` finishes last.
+    fn chain_events() -> Vec<Event> {
+        let row = |line, at, agent, kind, path, bead: Option<&str>, branch: &str, detail: &str| {
+            let mut e = ev(line, at, agent, kind, Some(path));
+            e.bead = bead.map(Into::into);
+            e.branch = Some(branch.into());
+            e.worktree = Some(branch.trim_start_matches("wt/").into());
+            e.detail = (!detail.is_empty()).then(|| detail.into());
+            e
+        };
+        let m = ".pact/internal/merge-to-main";
+        vec![
+            row(
+                1,
+                "2026-12-08T08:00:00Z",
+                "wa",
+                "acquired",
+                "x",
+                Some("a"),
+                "wt/a",
+                "",
+            ),
+            row(
+                2,
+                "2026-12-08T08:10:00Z",
+                "wa",
+                "released",
+                "x",
+                Some("a"),
+                "wt/a",
+                "",
+            ),
+            row(
+                3,
+                "2026-12-08T08:12:00Z",
+                "o",
+                "acquired",
+                m,
+                None,
+                "main",
+                "merging wt/a into main",
+            ),
+            row(
+                4,
+                "2026-12-08T08:20:00Z",
+                "wb",
+                "acquired",
+                "y",
+                Some("b"),
+                "wt/b",
+                "",
+            ),
+            row(
+                5,
+                "2026-12-08T08:30:00Z",
+                "wb",
+                "released",
+                "y",
+                Some("b"),
+                "wt/b",
+                "",
+            ),
+            row(
+                6,
+                "2026-12-08T08:31:00Z",
+                "o",
+                "acquired",
+                m,
+                None,
+                "main",
+                "merging wt/b into main",
+            ),
+        ]
+    }
+
+    fn chain_plan() -> crate::pact_plan::Plan {
+        match crate::pact_plan::parse(
+            r#"{"edges":{"a":[],"b":["a"]},"waves":{"a":1,"b":2},"gates":[]}"#,
+        ) {
+            crate::pact_plan::Read::Present(p) => p,
+            _ => unreachable!(),
+        }
+    }
+
+    fn secs_of(f: &figure::Figure) -> Option<f64> {
+        f.value.as_ref().and_then(|n| n.as_f64())
+    }
+
+    #[test]
+    fn with_no_lease_wait_the_run_path_is_reconstructed_from_the_plan_and_says_so() {
+        let events = chain_events();
+        let refs: Vec<&Event> = events.iter().collect();
+        let p = chain_plan();
+        let report = plan::analyse(&refs, &[], Some(&p), 7200, &BTreeMap::new(), &[]).unwrap();
+        let mut r = runs(&refs, 7200, &[]);
+        assert_eq!(r[0].critical_path.status, "unavailable");
+        path::adopt_plan_path(&mut r, Some(&report), &[]);
+        let cp = &r[0].critical_path;
+        assert_eq!((cp.status, cp.basis), ("estimated", Some("plan-edges")));
+        assert_eq!(cp.beads, ["b", "a"]);
+        assert_eq!(cp.chain, ["wb", "wa"]);
+        assert!(cp.note.contains("not recorded by the run"));
+        let a = cp.accounting.as_ref().unwrap();
+        assert_eq!(
+            a.duration.kind,
+            figure::Kind::Estimated,
+            "never presented as observed"
+        );
+        assert_eq!(secs_of(&a.duration), Some(31.0 * 60.0));
+        assert_eq!(secs_of(&a.work), Some(20.0 * 60.0));
+        assert_eq!(
+            secs_of(&a.wait),
+            Some(3.0 * 60.0),
+            "08:10→08:12 and 08:30→08:31"
+        );
+        assert_eq!(secs_of(&a.unattributed), Some(8.0 * 60.0));
+        assert_eq!(secs_of(&a.start_delay), Some(8.0 * 60.0));
+        assert_eq!(secs_of(&a.merge_delay), Some(3.0 * 60.0));
+    }
+
+    #[test]
+    fn a_recorded_lease_wait_keeps_the_ledger_path() {
+        let mut events = chain_events();
+        // o waits on y, which wb holds, from 08:25 until it gets it at 08:30.
+        let mut refused = ev(7, "2026-12-08T08:25:00Z", "o", "refused", Some("y"));
+        refused.holder = Some("wb".into());
+        events.push(refused);
+        events.push(ev(8, "2026-12-08T08:30:30Z", "o", "acquired", Some("y")));
+        events.push(ev(9, "2026-12-08T08:32:00Z", "o", "released", Some("y")));
+        let refs: Vec<&Event> = events.iter().collect();
+        let (waits, _) = ledger::waits(&refs);
+        let p = chain_plan();
+        let report = plan::analyse(&refs, &[], Some(&p), 7200, &BTreeMap::new(), &[]).unwrap();
+        let mut r = runs(&refs, 7200, &waits);
+        path::adopt_plan_path(&mut r, Some(&report), &waits);
+        let cp = &r[0].critical_path;
+        assert_eq!(cp.basis, Some("ledger-waits"));
+        assert_eq!(cp.chain, ["o", "wb"]);
+        assert!(cp.beads.is_empty());
+        let a = cp.accounting.as_ref().unwrap();
+        assert_eq!(
+            secs_of(&a.merge_delay),
+            None,
+            "a ledger path knows no landings"
+        );
+    }
+
+    #[test]
+    fn a_plan_path_outside_the_run_is_not_borrowed() {
+        let events = chain_events();
+        let refs: Vec<&Event> = events.iter().collect();
+        let p = chain_plan();
+        let report = plan::analyse(&refs, &[], Some(&p), 7200, &BTreeMap::new(), &[]).unwrap();
+        // Only the last two rows form this run (a 5-minute gap splits it).
+        let mut r = runs(&refs, 300, &[]);
+        let last = r.len() - 1;
+        path::adopt_plan_path(&mut r, Some(&report), &[]);
+        assert_eq!(r[last].critical_path.basis, None);
+        assert!(r[last]
+            .critical_path
+            .note
+            .contains("does not lie inside this run"));
+        assert!(r[last].critical_path.accounting.is_none());
     }
 
     #[test]

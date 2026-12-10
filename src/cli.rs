@@ -190,10 +190,12 @@ Durations are MEASURED only when both ends were recorded. A gap between
 transcript lines is reported as unattributed, never as idle or as work. There
 is no productivity score.
 
-The ledger is split into runs at --gap of silence, and wall-clock time is
-reported per run: concurrent agents' time is summed separately, never mistaken
-for elapsed time. The critical path is estimated from lease waits, the only
-dependency the ledger records, or reported unavailable.
+The ledger is split into runs at --gap of silence, and wherever a row names a
+different pact run id; wall-clock time is reported per run: concurrent agents'
+time is summed separately, never mistaken for elapsed time. The critical path is
+estimated from lease waits (basis ledger-waits); without one, from the plan's
+dependency edges (basis plan-edges), and otherwise reported unavailable. Along
+it, work, evidenced wait and unattributed time are reported apart.
 
 EXIT CODES
   0  the analysis ran, whatever it found, including nothing to analyse

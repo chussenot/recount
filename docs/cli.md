@@ -651,14 +651,20 @@ non-empty.
                "plan": "present" | "absent" | "unreadable: <reason>",
                "transcripts": 0, "transcripts_keyed": 0,
                "transcripts_inferred": 0, "transcripts_unattributed": 0 },
-  "runs": [ { "index": 1, "start": …, "end": …, "wall_secs": 4032, "events": 412,
+  "runs": [ { "index": 1, "run": "<PACT_RUN id>" | null, "start": …, "end": …, "wall_secs": 4032, "events": 412,
               "agents": { "<name>": { "first": …, "last": …, "events": 31 }, … },
               "agent_span_secs": 26580,          // Σ first→last per agent: bounds, not work
               "peak_concurrency": 11,
               "completion_order": [ "<name>", … ],
               "critical_path": { "status": "estimated" | "unavailable",
+                                 "basis": "ledger-waits" | "plan-edges" | null,
                                  "chain": [ "<last finisher>", "<holder it waited on>", … ],
-                                 "note": "…" },
+                                 "beads": [ "<last bead>", … ],   // plan-edges only
+                                 "note": "…",
+                                 "accounting": {                  // null when unavailable
+                                     "duration": <figure>, "work": <figure>,
+                                     "wait": <figure>, "unattributed": <figure>,  // sum to duration
+                                     "start_delay": <figure>, "merge_delay": <figure> } | null },
               "verification": {                  // from `merged` rows (pact 0.18+)
                   "merged_rows": <figure>,       // count; coverage: of merge-mutex acquires
                   "verdicts": { "verified": 2, "reverted": 1 } | null,  // null: no merged row

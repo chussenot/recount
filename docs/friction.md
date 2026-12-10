@@ -259,8 +259,13 @@ sequence re-touches twice and contains no rework; recount never reports rework.
 ### Runs, agent-time and concurrency
 
 A committed ledger accumulates months: arkanoid's spans 2,845 hours. The ledger
-is split into **runs** at `--gap` (default 2 h) of silence, and every wall-clock
-figure is per run.
+is split into **runs** at `--gap` (default 2 h) of silence, and also wherever a
+row names a pact run id (`run`, from `PACT_RUN`, pact 0.20+) other than the one
+the current run carries, however short the silence between them. A row with no
+run id never starts a run by itself: it joins the run it falls inside, so a
+ledger written before run ids existed splits exactly as it always did. Each run
+reports its `run` id, `null` when its rows carry none. Every wall-clock figure
+is per run.
 
 Within a run, **observed agent-time** is the sum over agents of first→last ledger
 row. It is the bounds of observed activity, not continuous work. It routinely
@@ -283,6 +288,32 @@ longest lease wait back to that wait's holder, then that holder's longest wait,
 and so on. A chain of length two or more is reported as **estimated**. Otherwise
 it is **unavailable**: the last finisher never waited on a lease, and no other
 dependency is recorded.
+
+Its `basis` is `ledger-waits`. When the run has no such chain and the plan's
+bead critical path (below) has two or more beads that all started and landed
+inside the run, the run's path is **reconstructed** from it instead: `basis`
+becomes `plan-edges`, `beads` lists the path, `chain` names each bead's first
+agent, and the note says it was not recorded by the run. It is still only
+estimated: it assumes the plan's edges were the real dependencies. A plan path
+that crosses the run's boundaries is not borrowed, and the note says why.
+
+Along whichever path was chosen, `accounting` splits the path's span (earliest
+start to latest landing, else last activity) into three parts that add up to
+it, each a union of intervals so overlapping steps are counted once:
+
+- `work`: each step's first observed row to its last release. The bounds of
+  observed activity, not continuous work.
+- `wait`: only what a record supports, a lease wait or a step released and not
+  yet merged (which includes the merge verification run), and only outside
+  work.
+- `unattributed`: everything else, such as agent start-up, reading before a
+  first lease or model time. It is never read as idle.
+
+`start_delay` (first activity − ready) and `merge_delay` (landing − last
+release) are summed over the steps that have both ends, and reported apart: a
+start delay usually sits inside unattributed time, a merge delay inside wait.
+All of them are `estimated`, because the path is. A step missing a timestamp
+makes the span, and the three parts, `null` with the reason, never zero.
 
 It is never "measured", because bead dependencies, dispatch order and handoffs
 that never touched a lease are invisible to it. On millrace two runs have an
@@ -417,8 +448,8 @@ From those:
   down are both invisible to it.
 
 The two critical paths answer different questions, so both are printed. On the
-fixture below, the run's path is `unavailable`, because the orchestrator
-finished last and never waited on a lease. The bead path is four beads long.
+fixture below, the orchestrator finished last and never waited on a lease, so
+the run has no lease-wait path; the bead path is four beads long.
 
 `merge_count` counts the distinct merge rows naming a bead's branches, so two
 branches of one bead in a single merge count once. Each bead row also lists the identities that wrote rows for it (`agents`), the
