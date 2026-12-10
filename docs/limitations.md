@@ -164,6 +164,13 @@ ledger's worktrees are still alive.
   kind or coverage, but it does not check that the two windows are alike: read
   `a_window` and `b_window`. A sum with any unknown row is unknown, never a
   partial total.
+- **A handoff edge measures observed activity, not use.** "First active after
+  the handoff" is the receiving bead's first ledger row, usually a lease: it
+  says when the receiver was seen, not that it had read or used the handoff,
+  and nothing records when it was spawned. A read is known only from a `read`
+  row; reading through MCP or an inbox listing writes none. Whether a
+  structured handoff caused anything is a question for a controlled
+  comparison across runs, not for one report.
 - **Per-bead outcomes are counts over inferences.** `plan.outcomes` counts
   beads by outcome, and an outcome is only as firm as its inputs: a
   `closed-unmerged` bead may be closed by its handoff (an estimate), and

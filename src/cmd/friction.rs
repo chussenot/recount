@@ -404,6 +404,7 @@ pub(crate) fn analyse(
     let closure = closure(plan_report.as_ref(), tracker.present, tracker.closed.len());
     if let Some(p) = plan_report.as_mut() {
         p.outcome_figures = friction::outcomes::outcome_figures(p, (&tracker).into());
+        p.handoffs = friction::handoff::edges(&msgs, &in_window, &p.beads);
     }
     findings.extend(friction::plan::findings(plan_report.as_ref(), &in_window));
     // Git is optional evidence (D18), bounded to the ledger rows analysed.
@@ -785,6 +786,9 @@ fn plan_digest(p: &friction::plan::PlanReport, w: &mut dyn Write) -> io::Result<
         n("last-release"),
         p.beads.iter().filter(|b| b.closed_from.is_none()).count()
     )?;
+    if let Some(line) = friction::handoff::digest(&p.handoffs) {
+        writeln!(w, "  {line}")?;
+    }
     let ready = spread(
         p.beads
             .iter()

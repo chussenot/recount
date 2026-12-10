@@ -16,5 +16,16 @@
     {"agent": "y1", "bead": "fx-ddd", "declared": 1}
   ],
   "_attempts_note": "No attempt for y2: its takeover row (line 15) records pact's own detail, not its note, so it names no bead.",
-  "event_id": {"prefix": "033125f1", "line": 7, "kind": "waited", "wait": "7.016s · acquired", "cause": "64583d57"}
+  "event_id": {"prefix": "033125f1", "line": 7, "kind": "waited", "wait": "7.016s · acquired", "cause": "64583d57"},
+  "handoff_edge": {
+    "from_bead": "fx-aaa",
+    "from_agent": "h1",
+    "to_bead": "fx-bbb",
+    "form": "structured",
+    "receiver": "w1",
+    "read_at": "2026-12-10T13:22:38.177472443Z",
+    "sent_to_read_secs": 0,
+    "started_before": true,
+    "why": "h1's handoff (messages line 1, 13:22:38.175) is posted on bead:fx-bbb. fx-bbb's first row is w1's acquire (events line 6, 13:22:38.169), 6 ms BEFORE it was sent, so there is no sent-to-first-activity interval. w1's thread read (events line 8) is 2 ms after the send; its read on line 9 names another message."
+  }
 }

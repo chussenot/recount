@@ -703,6 +703,17 @@ non-empty.
                     "abandoned": 1, "open": 2 },
       "outcome_figures": { "verified-merged": <figure>, … },  // the same counts with
                     // their kind, sources and coverage (beads a recorded row decided)
+      "handoffs": [ { "message": "pact-msg-…", "line": 1, "at": <rfc3339>,
+                      "from_bead": "p-a", "from_agent": "w1", "to_bead": "p-b",
+                      "form": "structured" | "free-text",
+                      "fields": [ "state", "evidence", "remaining", "acceptance" ],
+                      "receiver": "w2" | null,       // agent of to_bead's first row
+                      "read_at": <rfc3339|null>,     // its first `read` row; null = none recorded
+                      "sent_to_read_secs": <int|null>,
+                      "also_read_by": [ "orch" ],    // other agents' recorded reads
+                      "receiver_start": <rfc3339|null>,
+                      "sent_to_first_activity_secs": <int|null>,  // observed activity, not dispatch
+                      "started_before": false }, … ],  // first row before the send: no interval
       "critical_path": [ { "bead": "p-d", "start": <rfc3339|null>,
                            "available": <rfc3339|null> }, … ],  // last available first
       "critical_path_note": "estimated: …" },

@@ -392,6 +392,18 @@ From those:
   outcomes are estimated too. `friction --compare` carries these figures, so a
   delta between a run with the tracker and one without says it is not like
   for like.
+- A **handoff edge** per `pact handoff` (`plan.handoffs`): the bead it came
+  from, the bead whose thread it was posted to, its form (`structured` when
+  it carries any of `--state`, `--evidence`, `--remaining`, `--accept`, else
+  `free-text`; presence only, never graded), and what the receiver did: its
+  first recorded `read` of it and the seconds from the send to that read and to
+  the receiving bead's first ledger row. The receiver is the agent of that first
+  row; an orchestrator reading the thread is listed in `also_read_by`, because
+  relaying a handoff is not receiving it. No `read` row is unknown, not unread
+  (an MCP read and a pact before 0.19 write none). A receiver whose first row
+  came before the send has no interval, never a negative one. This is the unit
+  of the study's Experiment D, and the digest prints counts only: one run says
+  nothing about which form works better.
 - A **wave** runs from its earliest bead start to its latest bead becoming
   available. The gap to the next wave is negative when they overlapped, and the
   digest prints it as `overlap`.

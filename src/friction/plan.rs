@@ -49,7 +49,7 @@ pub const MERGE_LAG_MIN_SECS: i64 = 600;
 /// An identity writing from this many worktrees is acting for others.
 pub const PROXY_WORKTREES: usize = 3;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct BeadRow {
     pub bead: String,
     pub wave: Option<u32>,
@@ -170,6 +170,8 @@ pub struct PlanReport {
     /// than the absence of one. Filled by [`outcome_figures`] once the caller
     /// knows whether the tracker's export was read.
     pub outcome_figures: BTreeMap<&'static str, Figure>,
+    /// Every handoff as an edge to the bead it was posted to ([`super::handoff`]).
+    pub handoffs: Vec<super::handoff::Handoff>,
     pub critical_path: Vec<PathStep>,
     pub critical_path_note: &'static str,
 }
@@ -578,6 +580,7 @@ pub fn analyse(
         merges,
         outcomes,
         outcome_figures: BTreeMap::new(),
+        handoffs: Vec::new(),
         critical_path,
         critical_path_note: "estimated: follows the plan's dependency edges (and handoff threads) back from the last bead with a dependency to become available, taking at each step the dependency that became available latest. Dependencies outside the plan, and any limit on how many beads ran at once, are not visible to it.",
     })
