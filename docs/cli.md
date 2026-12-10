@@ -230,7 +230,7 @@ every line contains the empty string, so that is not a search. No hits is exit
 ### `recount explain`
 
 ```text
-recount explain --repo <PATH> --event-line <N> [--window <DURATION>] [--json]
+recount explain --repo <PATH> (--event-line <N> | --event-id <ID>) [--window <DURATION>] [--json]
 ```
 
 Read one event out of `.pact/events.jsonl` and run `at` on it: one command from
@@ -240,6 +240,13 @@ not line 5 parsed. A line past the end is a hard error naming the ledger's
 length, exit 1. So are line 0, a line that did not parse, and a repo with no
 `.pact/events.jsonl` at all — the last named as a missing ledger rather than as
 "the ledger has 0 lines", which would send you looking for a truncated file.
+
+`--event-id` names the row by the `id` pact stamps on rows it writes since its
+Phase 2 release; a unique prefix of 6 characters or more will do. An id survives
+the trim that renumbers every line past 5000, so prefer it where the row has
+one. The header says which reference was used, and `(positional: no id)` for a
+row written before ids existed. A prefix shorter than 6, unknown, or matching
+several rows is an error, exit 1.
 
 `explain` resolves more than `at` can from the command line, because it is the
 only command that reads an event. The row carries the worktree it was invoked
@@ -659,6 +666,7 @@ non-empty.
                    "closed": <rfc3339|null>,
                    "closed_from": "bead-closed" | "handoff" | "last-release" | null,
                    "handed_off": <rfc3339|null>, // first handoff; not a close
+                   "handoff_fields": [ "state", "evidence", "remaining", "acceptance" ], // those it carries; [] for free text
                    "added": <rfc3339|null>,      // `pact plan add` time
                    "merged": <rfc3339|null>,     // the first landing
                    "merged_from": "merged-row" | "mutex-note" | null,
@@ -719,6 +727,7 @@ non-empty.
            "overlaps": [ { "path", "attempts": [ "agent/bead" ], "concurrent": true } ],
            "retouch_candidates": [ { "path", "earlier", "later", "at", "sha" } ] },
   "attempts": [ { "agent", "bead", "start", "end",
+                  "declared": <n|null>,           // PACT_ATTEMPT, when the spawner declared it
                   "commits": <n|null>,            // null without git
                   "files_written": <n|null>, "test_runs": <n|null>,  // null without a transcript
                   "longest_quiet_secs": <n|null>, "quiet_calls": <n|null> } ],

@@ -72,6 +72,10 @@ pub struct BeadRow {
     pub closed_from: Option<&'static str>,
     /// The bead's first handoff message, whatever dates `closed`.
     pub handed_off: Option<DateTime<Utc>>,
+    /// The structured fields that first handoff carries (pact's `--state`,
+    /// `--evidence`, `--remaining`, `--accept`); empty for a free-text one
+    /// or none. Presence only, for comparing the two (study Experiment D).
+    pub handoff_fields: Vec<&'static str>,
     /// When `pact plan add` added it to the plan; `null` for a bead the plan
     /// had from the start.
     pub added: Option<DateTime<Utc>>,
@@ -208,6 +212,7 @@ pub fn analyse(
         closed: None,
         closed_from: None,
         handed_off: None,
+        handoff_fields: Vec::new(),
         added: plan.and_then(|p| p.additions.iter().find(|a| a.bead == b).and_then(|a| a.at)),
         merged: None,
         merged_from: None,
@@ -384,6 +389,7 @@ pub fn analyse(
         if let Some(row) = beads.get_mut(from) {
             if row.handed_off.is_none_or(|c| m.at < c) {
                 row.handed_off = Some(m.at);
+                row.handoff_fields = m.handoff_fields.clone();
             }
         }
     }
@@ -1531,6 +1537,7 @@ mod tests {
             in_reply_to: None,
             thread: Some("bead:later".into()),
             handoff_from: Some(from.into()),
+            handoff_fields: Vec::new(),
         };
         let msgs = [
             handoff(1, "2026-12-10T09:20:00Z", "a"),

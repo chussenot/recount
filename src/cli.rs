@@ -326,8 +326,14 @@ pub struct ExplainArgs {
     pub repo: PathBuf,
 
     /// Which event to explain, 1-based, as `pact log` numbers them
-    #[arg(long, value_name = "N")]
-    pub event_line: usize,
+    #[arg(long, value_name = "N", required_unless_present = "event_id")]
+    pub event_line: Option<usize>,
+
+    /// Which event to explain, by the id pact stamps on rows it writes since
+    /// 0.19 (a unique prefix of 6+ characters will do). Survives a trim,
+    /// which renumbers lines
+    #[arg(long, value_name = "ID", conflicts_with = "event_line")]
+    pub event_id: Option<String>,
 
     /// Half-width of the match window either side of the event's timestamp
     #[arg(long, value_name = "DURATION", default_value = "5m", value_parser = parse_duration)]
@@ -431,7 +437,7 @@ mod tests {
         let c = Cli::try_parse_from(["recount", "explain", "--repo", "/r", "--event-line", "7"])
             .unwrap();
         match c.command {
-            Command::Explain(e) => assert_eq!(e.event_line, 7),
+            Command::Explain(e) => assert_eq!(e.event_line, Some(7)),
             other => panic!("wrong command: {other:?}"),
         }
 
