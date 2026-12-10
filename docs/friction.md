@@ -386,8 +386,10 @@ From those:
   export that is present but ends before a bead first became active saw
   nothing of that bead — a committed copy nobody updated reads exactly so —
   and makes those counts `estimated` as well, with a limitation naming its
-  last row and how many beads it missed. A live export gets a row at every
-  claim, so this only fires on one that stopped. With
+  last row and how many beads it missed. It also fires on a live export: bd's
+  audit sidecar records closes and not claims, so a bead started after the
+  latest close is unseen by any export, stale or not, and its `open` is an
+  estimate until something closes after it. With
   merges known only from mutex notes, which carry no verdict, the two merge
   outcomes are estimated too. `friction --compare` carries these figures, so a
   delta between a run with the tracker and one without says it is not like

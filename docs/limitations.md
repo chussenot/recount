@@ -179,10 +179,12 @@ ledger's worktrees are still alive.
   of its beads a recorded row decided. `closed-unmerged`, `abandoned` and
   `open` rest on a close not being recorded: without the tracker's export they
   are `estimated`, even at zero, and so they are when the export ends before
-  some bead first became active. The export's freshness is judged from its own
-  last row; a live export that simply has no row after a bead's claim is taken
-  at its word, so a close made in a different clone of the tracker and never
-  exported is still missed.
+  some bead first became active. Freshness is judged from the export's own
+  last row, and bd records closes there but not claims, so the rows cannot
+  tell a stale copy from a live export whose latest close came before a bead
+  began: both make that bead's outcome an estimate. The other way round is not
+  caught: a bead that began before the export's last row and was closed in a
+  different clone of the tracker, never exported, still counts as not closed.
 - **A passing merge verification is only that.** A `verified` verdict says the
   command given to `pact merge --verify` passed on the merged result. It is not
   a statement about the work.

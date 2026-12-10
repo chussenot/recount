@@ -42,11 +42,14 @@ impl From<&crate::beads_log::Closes> for Tracker {
 
 impl Tracker {
     /// Whether the export can rule out a close for a bead first active at
-    /// `since`: it was read, and it reaches at least to that moment. A live
-    /// export gets a row at every claim, so it always reaches into a bead's
-    /// span; one that ends before the bead began saw nothing of it — the
-    /// signature of an export committed once and never updated, which still
-    /// reads as present.
+    /// `since`: it was read, and it reaches at least to that moment. One that
+    /// ends before the bead began saw nothing of it. That is the signature of
+    /// an export committed once and never updated, which still reads as
+    /// present — but not only of that: bd's audit sidecar records status
+    /// changes to `closed` (and little else; a claim writes no row), so a live
+    /// export also ends at the last close, and a bead started after it reads
+    /// as unseen too. The rows cannot tell the two apart, so both get the
+    /// weaker kind: this rule can only turn `derived` into `estimated`.
     fn speaks_for(&self, since: Option<DateTime<Utc>>) -> bool {
         self.present
             && match since {
