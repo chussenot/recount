@@ -74,24 +74,21 @@ fn recorded_wait<'a>(sorted: &[&'a Event], acquired: &Event) -> Option<&'a Event
 }
 
 /// Whether `stolen` took over a lease that had already lapsed rather than
-/// overriding a live one. pact writes the `expired` row first, in the same
-/// command, and since Phase 2 the `stolen` row names it in `cause`. An older
-/// row says nothing, so an `expired` row on the same path at most a second
-/// before it stands in: pact writes one before every takeover and never
-/// before a `--steal` of a live claim.
+/// overriding a live one. pact writes `cause` on a `stolen` row only for a
+/// takeover (naming the `expired` row it wrote first, in the same command), and
+/// never on a live `--steal`, so any `cause` decides it, even when the row it
+/// names is outside the window or trimmed away. An older row says nothing, so
+/// an `expired` row on the same path at most a second before it stands in: pact
+/// writes one before every takeover and never before a `--steal`.
 fn takeover(sorted: &[&Event], stolen: &Event) -> bool {
-    if let Some(c) = stolen.cause.as_deref() {
-        return sorted
-            .iter()
-            .any(|x| x.id.as_deref() == Some(c) && kind(x) == "expired");
-    }
-    sorted.iter().any(|x| {
-        kind(x) == "expired"
-            && x.path == stolen.path
-            && x.line < stolen.line
-            && x.at <= stolen.at
-            && (stolen.at - x.at).num_milliseconds() <= 1000
-    })
+    stolen.cause.is_some()
+        || sorted.iter().any(|x| {
+            kind(x) == "expired"
+                && x.path == stolen.path
+                && x.line < stolen.line
+                && x.at <= stolen.at
+                && (stolen.at - x.at).num_milliseconds() <= 1000
+        })
 }
 
 /// How many refusals in one wait make polling rather than waiting.
@@ -123,6 +120,20 @@ pub fn waits(events: &[&Event]) -> (Vec<Wait>, Vec<Finding>) {
                 };
                 let first = refusals[0];
                 let recorded = recorded_wait(&sorted, e);
+                // Refusals from before the `--wait` began were the agent's own
+                // retries. Then the recorded row covers only the tail: the wait
+                // is measured from the first refusal, and those retries can
+                // still be a storm.
+                let began = recorded.and_then(|r| {
+                    r.wait_secs
+                        .map(|s| r.at - chrono::Duration::milliseconds((s * 1000.0) as i64))
+                });
+                let polled: Vec<&Event> = refusals
+                    .iter()
+                    .copied()
+                    .filter(|r| began.is_none_or(|b| (b - r.at).num_seconds() >= 1))
+                    .collect();
+                let recorded = recorded.filter(|_| polled.is_empty());
                 let w = Wait {
                     waiter: e.agent.clone(),
                     holder: first.holder.clone(),
@@ -146,8 +157,8 @@ pub fn waits(events: &[&Event]) -> (Vec<Wait>, Vec<Finding>) {
                     ));
                 }
                 // Retries inside one `--wait` are the command's, not polling.
-                if refusals.len() >= STORM && recorded.is_none() {
-                    findings.push(storm_finding(&w, &refusals));
+                if polled.len() >= STORM {
+                    findings.push(storm_finding(&w, &polled));
                 }
                 waits.push(w);
             }
@@ -1066,13 +1077,43 @@ mod tests {
         );
         // A `--steal` of a live claim: no expiry before it.
         assert_eq!(displaced(&[acquired.clone(), stolen.clone()]), 1);
-        // A recorded cause that is not an expiry outranks a nearby one.
-        let other = [
-            acquired,
-            with(expired, Some("e1"), None),
-            with(stolen, Some("s1"), Some("r9")),
+        // The expiry it names was trimmed or is outside the window: the
+        // recorded cause still says takeover.
+        assert_eq!(
+            displaced(&[acquired, with(stolen, Some("s1"), Some("gone"))]),
+            0
+        );
+    }
+
+    #[test]
+    fn hand_polling_before_a_wait_is_still_a_storm_and_still_counted() {
+        let events = [
+            ev(1, "2026-12-10T09:00:00Z", "b", "acquired", Some("x")),
+            refused(2, "2026-12-10T09:01:00Z", "a", "x", "b"),
+            refused(3, "2026-12-10T09:02:00Z", "a", "x", "b"),
+            refused(4, "2026-12-10T09:03:00Z", "a", "x", "b"),
+            // Then one `--wait` of 7s, with one retry of its own.
+            refused(5, "2026-12-10T09:10:00Z", "a", "x", "b"),
+            ev(6, "2026-12-10T09:10:06Z", "b", "released", Some("x")),
+            with(
+                ev(7, "2026-12-10T09:10:07Z", "a", "acquired", Some("x")),
+                Some("acq"),
+                None,
+            ),
+            with(
+                Event {
+                    wait_secs: Some(7.0),
+                    outcome: Some("acquired".into()),
+                    ..ev(8, "2026-12-10T09:10:07Z", "a", "waited", Some("x"))
+                },
+                None,
+                Some("acq"),
+            ),
         ];
-        assert_eq!(displaced(&other), 1);
+        let refs: Vec<&Event> = events.iter().collect();
+        let (w, f) = waits(&refs);
+        assert_eq!(w[0].secs(), 9 * 60 + 7, "from the first hand refusal");
+        assert_eq!(f.iter().filter(|f| f.kind == "retry-storm").count(), 1);
     }
 
     #[test]
@@ -1100,11 +1141,11 @@ mod tests {
             // Inside the 5s window, but it names another acquire.
             waited(5, "2026-12-10T09:01:01Z", 3.0, Some("other")),
             // Outside the window, and it names this one.
-            waited(6, "2026-12-10T09:01:09Z", 59.0, Some("acq")),
+            waited(6, "2026-12-10T09:01:09Z", 68.5, Some("acq")),
         ];
         let refs: Vec<&Event> = events.iter().collect();
         let (w, _) = waits(&refs);
-        assert_eq!(w[0].recorded_secs, Some(59.0));
+        assert_eq!(w[0].recorded_secs, Some(68.5));
     }
 
     #[test]

@@ -6,7 +6,8 @@
 #
 #   PACT_BIN=/path/to/pact tests/fixtures5/generate.sh <scratch-dir>
 #
-# Takes about 40 seconds: one lease is left to expire (2s ttl + 30s grace).
+# Takes about 40 seconds: two leases are left to expire (2s ttl + 30s grace);
+# one is swept, the other taken over.
 set -euo pipefail
 
 : "${PACT_BIN:?set PACT_BIN to a pact built with the Phase 2 rows}"
@@ -28,9 +29,16 @@ mkdir -p "$scratch"
 git init -q -b main "$scratch/repo"
 cd "$scratch/repo"
 mkdir -p src
-echo a > src/a.rs; echo x > src/x.rs
+echo a > src/a.rs; echo x > src/x.rs; echo y > src/y.rs
 git add -A && git commit -q -m "chore: initial"
 as orchestrator 1 init >/dev/null
+# A plan, so `pact handoff` knows fx-bbb depends on fx-aaa. Its snapshot is not
+# copied into the fixture: the ledger and the messages are the fixture.
+printf '%s\n' \
+  '{"id":"fx-aaa","wave":0,"files":["src/a.rs"],"depends_on":[]}' \
+  '{"id":"fx-bbb","wave":1,"files":["src/a.rs"],"depends_on":["fx-aaa"]}' \
+  > plan.jsonl
+as orchestrator 1 plan lint plan.jsonl >/dev/null
 
 step "h1 holds a.rs; w1 waits for it inside one --wait"
 as h1 1 lease acquire src/a.rs --note "fx-aaa: hold a" >/dev/null
@@ -40,9 +48,15 @@ sleep 6
 as h1 1 lease release src/a.rs >/dev/null
 wait "$waiter"
 
+step "h1 hands fx-aaa on with structured fields; w1 reads the bead's thread"
+as h1 1 handoff fx-aaa --confidence high --findings "a.rs changed shape" \
+  --state "a.rs reshaped, committed" --evidence "cargo test: 12 passed" \
+  --accept "cargo test a_shape" >/dev/null
+as w1 1 msg thread bead:fx-bbb >/dev/null
+
 step "o1 mails w1; w1 reads it twice (one read row)"
 as o1 1 msg send --to w1 --subject "heads up" "a.rs changed shape" >/dev/null
-id=$(as o1 1 msg sent --json | sed -n 's/.*"id": *"\([0-9a-f]*\)".*/\1/p' | head -1)
+id=$(as o1 1 msg sent --json | sed -n 's/.*"id": *"\([^"]*\)".*/\1/p' | head -1)
 as w1 1 msg read "$id" >/dev/null
 as w1 1 msg read "$id" >/dev/null
 
@@ -51,9 +65,11 @@ as w1 1 lease release --all >/dev/null
 sleep 1
 as o1 1 msg send --to w1 --subject "one more thing" "too late" >/dev/null
 
-step "x1 (attempt 2) lets x.rs expire; a sweep collects it"
+step "x1 (attempt 2) lets x.rs expire; a sweep collects it. y1 lets y.rs expire; y2 takes it over"
 as x1 2 lease acquire src/x.rs --ttl 2s --note "fx-ccc: second try" >/dev/null 2>&1
+as y1 1 lease acquire src/y.rs --ttl 2s --note "fx-ddd: gone quiet" >/dev/null 2>&1
 sleep 34
+as y2 1 lease acquire src/y.rs --note "fx-ddd: picking it up" >/dev/null 2>&1
 as orchestrator 1 lease ls >/dev/null
 
 mkdir -p "$out"

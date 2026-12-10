@@ -537,7 +537,10 @@ release writes them yet: 0.18.0 does not, and the first release after it will.
 recount tells them apart by the fields a row has, never by its `pact_version`,
 because a development build between the two still stamps 0.18.0. It prefers
 each recorded row and falls back to its inference on a ledger written before
-it, so an older ledger reports exactly what it did:
+it. On an older ledger the reports are unchanged, with two exceptions: a
+`stolen` right after an `expired` on the same path now reads as a takeover
+rather than a `displaced-hold`, and the JSON gains fields that are `null` or
+empty there (`declared`, `handoff_fields`):
 
 | Recorded by pact | recount uses it for | Without it |
 |---|---|---|

@@ -64,12 +64,52 @@ fn an_expiry_ends_at_the_recorded_expired_at_not_the_sweep() {
     let t = truth();
     let r = report(&fleet());
     let holds = findings(&r, "expired-hold");
-    assert_eq!(holds.len(), 1, "{holds:?}");
-    let end = holds[0]["end"].as_str().unwrap();
-    let want: chrono::DateTime<chrono::Utc> =
-        t["expired_hold"]["end"].as_str().unwrap().parse().unwrap();
-    let got: chrono::DateTime<chrono::Utc> = end.parse().unwrap();
-    assert_eq!(got, want);
+    let want = t["expired_holds"].as_array().unwrap();
+    assert_eq!(holds.len(), want.len(), "{holds:?}");
+    for w in want {
+        let h = holds
+            .iter()
+            .find(|h| h["agent"] == w["agent"])
+            .unwrap_or_else(|| panic!("no expired hold for {}: {holds:?}", w["agent"]));
+        let end: chrono::DateTime<chrono::Utc> = h["end"].as_str().unwrap().parse().unwrap();
+        let want: chrono::DateTime<chrono::Utc> = w["end"].as_str().unwrap().parse().unwrap();
+        assert_eq!(end, want, "{}", w["agent"]);
+    }
+}
+
+#[test]
+fn a_takeover_names_its_expiry_and_displaces_nobody() {
+    let t = truth();
+    let f = fleet();
+    let r = report(&f);
+    let tk = &t["takeover"];
+    assert_eq!(
+        !findings(&r, "displaced-hold").is_empty(),
+        tk["displaced_hold"].as_bool().unwrap()
+    );
+    let line = tk["stolen_line"].as_u64().unwrap().to_string();
+    let run = f.run(&["explain", "--repo", ".", "--event-line", &line]);
+    let cause = tk["cause"].as_str().unwrap();
+    assert!(
+        run.stdout.contains(&format!("cause    {cause}")),
+        "stdout:\n{}\nstderr:\n{}",
+        run.stdout,
+        run.stderr
+    );
+}
+
+#[test]
+fn a_handoff_reports_which_structured_fields_it_carried() {
+    let t = truth();
+    let r = report(&fleet());
+    let bead = t["handoff"]["bead"].as_str().unwrap();
+    let row = r["plan"]["beads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["bead"] == bead)
+        .unwrap_or_else(|| panic!("no bead row for {bead}: {}", r["plan"]));
+    assert_eq!(row["handoff_fields"], t["handoff"]["fields"]);
 }
 
 #[test]
@@ -129,10 +169,30 @@ fn explain_finds_a_row_by_its_id_prefix() {
         run.stdout,
         run.stderr
     );
+    let wait = t["event_id"]["wait"].as_str().unwrap();
     assert!(
-        run.stdout.contains("waited   7.017s · acquired"),
+        run.stdout.contains(&format!("waited   {wait}")),
         "{}",
         run.stdout
+    );
+    let cause = t["event_id"]["cause"].as_str().unwrap();
+    assert!(
+        run.stdout.contains(&format!("cause    {cause}")),
+        "{}",
+        run.stdout
+    );
+    // pact writes lowercase hex; an uppercase paste is the same id.
+    let upper = f.run(&[
+        "explain",
+        "--repo",
+        ".",
+        "--event-id",
+        &prefix.to_uppercase(),
+    ]);
+    assert!(
+        upper.stdout.contains(&format!("line {line} · id {prefix}")),
+        "{}",
+        upper.stderr
     );
     let short = f.run(&["explain", "--repo", ".", "--event-id", "8a0a"]);
     assert_ne!(short.code, 0);

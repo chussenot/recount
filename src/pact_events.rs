@@ -221,6 +221,8 @@ impl Events {
         if id.len() < 6 {
             bail!("an event id prefix needs at least 6 characters, got {id:?}");
         }
+        // pact writes ids in lowercase hex; a pasted uppercase one is the same id.
+        let id = &id.to_ascii_lowercase();
         let hits: Vec<&Event> = self
             .events
             .iter()

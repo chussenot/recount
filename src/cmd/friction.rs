@@ -290,7 +290,7 @@ pub(crate) fn analyse(
     let mut receipts = Receipts::read(repo);
     // Read receipts are per machine and rarely committed; the ledger's `read`
     // rows travel with it.
-    receipts.add_ledger_reads(&ledger_all.events);
+    receipts.add_ledger_reads(&ledger_all.events, &store.messages);
     let plan_read = pact_plan::read(&pact_plan::plan_path(repo));
     let (plan, plan_source) = match &plan_read {
         pact_plan::Read::Present(p) => (Some(p), "present".to_string()),

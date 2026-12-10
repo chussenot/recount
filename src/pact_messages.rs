@@ -174,9 +174,9 @@ pub struct Receipts {
     /// map has no receipt file.
     by_agent: BTreeMap<String, HashMap<String, DateTime<Utc>>>,
     /// (reader, message id) → first read, from the ledger's `read` rows (pact
-    /// Phase 2). Consulted only where no receipt file exists: a row proves one
-    /// read, and its absence proves nothing, so it can turn `Unknown` into
-    /// `Read` and never into `NotRead`.
+    /// Phase 2). A row proves one read, and its absence proves nothing, so it
+    /// can turn `Unknown` or a receipt file's silence into `Read`, and never
+    /// anything into `NotRead`.
     ledger: HashMap<(String, String), DateTime<Utc>>,
 }
 
@@ -222,34 +222,51 @@ impl Receipts {
         self.by_agent.is_empty()
     }
 
-    /// Fold in the ledger's `read` rows that name a message.
+    /// Fold in the ledger's `read` rows. A row from `msg read` names its
+    /// message; one from `msg thread` names only the thread, and pact marked
+    /// every message then in it read, so each of those sent at or before the
+    /// row is credited.
     pub fn add_ledger_reads<'a>(
         &mut self,
         events: impl IntoIterator<Item = &'a crate::pact_events::Event>,
+        messages: &[Message],
     ) {
         for e in events {
             if e.kind.as_deref() != Some("read") {
                 continue;
             }
-            if let Some(id) = &e.message_id {
+            let ids: Vec<&str> = match (&e.message_id, &e.thread) {
+                (Some(id), _) => vec![id.as_str()],
+                (None, Some(t)) => messages
+                    .iter()
+                    .filter(|m| m.thread.as_deref() == Some(t.as_str()) && m.at <= e.at)
+                    .map(|m| m.id.as_str())
+                    .collect(),
+                (None, None) => Vec::new(),
+            };
+            for id in ids {
                 let at = self
                     .ledger
-                    .entry((e.agent.clone(), id.clone()))
+                    .entry((e.agent.clone(), id.to_string()))
                     .or_insert(e.at);
                 *at = (*at).min(e.at);
             }
         }
     }
 
+    /// A receipt or a recorded `read` row proves a read, whichever is earlier.
+    /// Only a receipt file that exists and lacks the message says "not read";
+    /// no file and no row is unknown.
     pub fn status(&self, recipient: &str, message: &str) -> ReadStatus {
-        match self.by_agent.get(recipient) {
-            None => self
-                .ledger
-                .get(&(recipient.to_string(), message.to_string()))
-                .map_or(ReadStatus::Unknown, |at| ReadStatus::Read(*at)),
-            Some(read) => read
-                .get(message)
-                .map_or(ReadStatus::NotRead, |at| ReadStatus::Read(*at)),
+        let receipt = self.by_agent.get(recipient).map(|r| r.get(message));
+        let row = self
+            .ledger
+            .get(&(recipient.to_string(), message.to_string()));
+        match (receipt, row) {
+            (Some(Some(a)), Some(b)) => ReadStatus::Read((*a).min(*b)),
+            (Some(Some(a)), None) | (_, Some(a)) => ReadStatus::Read(*a),
+            (Some(None), None) => ReadStatus::NotRead,
+            (None, None) => ReadStatus::Unknown,
         }
     }
 }
@@ -307,6 +324,54 @@ mod tests {
         // A blank field is not a field; order follows HANDOFF_FIELDS.
         assert_eq!(m[0].handoff_fields, ["state", "acceptance"]);
         assert!(m[1].handoff_fields.is_empty());
+    }
+
+    #[test]
+    fn a_thread_read_credits_its_messages_and_a_recorded_read_beats_a_silent_receipt() {
+        use crate::pact_events::Event;
+        let ts = |s: &str| parse_ts(s).unwrap();
+        let msg = |id: &str, at: &str, thread: &str| Message {
+            line: 1,
+            id: id.into(),
+            at: ts(at),
+            from: "a".into(),
+            to: vec![],
+            subject: String::new(),
+            kind: "handoff".into(),
+            about: vec![],
+            in_reply_to: None,
+            thread: Some(thread.into()),
+            handoff_from: Some("a".into()),
+            handoff_fields: vec![],
+        };
+        let messages = [
+            msg("h1", "2026-12-10T09:00:00Z", "bead:b"),
+            msg("h2", "2026-12-10T09:30:00Z", "bead:b"),
+            msg("o1", "2026-12-10T09:00:00Z", "bead:c"),
+        ];
+        let read = Event {
+            at: ts("2026-12-10T09:10:00Z"),
+            agent: "b".into(),
+            kind: Some("read".into()),
+            thread: Some("bead:b".into()),
+            count: Some(1),
+            ..Event::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let rd = dir.path().join(".pact").join("read");
+        fs::create_dir_all(&rd).unwrap();
+        // b's receipt file on this machine knows nothing of h1.
+        fs::write(rd.join("b.json"), r#"{"read":{}}"#).unwrap();
+        let mut r = Receipts::read(dir.path());
+        r.add_ledger_reads([&read], &messages);
+        assert_eq!(r.status("b", "h1"), ReadStatus::Read(read.at));
+        assert_eq!(
+            r.status("b", "h2"),
+            ReadStatus::NotRead,
+            "sent after the read"
+        );
+        assert_eq!(r.status("b", "o1"), ReadStatus::NotRead, "another thread");
+        assert_eq!(r.status("z", "h1"), ReadStatus::Unknown);
     }
 
     #[test]

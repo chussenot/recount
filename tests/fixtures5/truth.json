@@ -1,13 +1,20 @@
 {
   "_source": "Written by hand from tests/fixtures5/pact-phase2/events.jsonl and messages.jsonl, not from recount's output.",
-  "lease_wait": {"agent": "w1", "path": "src/a.rs", "measured_secs": 7, "refusals": 3, "recorded_by": "waited row, line 7"},
+  "lease_wait": {"agent": "w1", "path": "src/a.rs", "measured_secs": 7, "refusals": 3, "recorded_by": "waited row, line 7, whose cause is the acquire on line 6"},
   "retry_storm_for_w1": false,
-  "expired_hold": {"agent": "x1", "end": "2026-12-10T06:31:38.432546403Z", "swept_at": "2026-12-10T06:32:10.445088664Z"},
-  "mail_after_exit": {"agent": "w1", "count": 1, "confidence": "CONFIRMED", "why": "w1 wrote a left row (line 10) before o1's second message"},
+  "expired_holds": [
+    {"agent": "x1", "path": "src/x.rs", "end": "2026-12-10T13:22:41.209375182Z", "swept_at": "2026-12-10T13:23:13.235127111Z", "how": "swept by orchestrator's lease ls (line 16)"},
+    {"agent": "y1", "path": "src/y.rs", "end": "2026-12-10T13:22:41.216415729Z", "swept_at": "2026-12-10T13:23:13.229483717Z", "how": "taken over by y2 (line 14, then stolen on line 15)"}
+  ],
+  "takeover": {"agent": "y2", "from": "y1", "path": "src/y.rs", "stolen_line": 15, "cause": "3a3d7c0a", "displaced_hold": false},
+  "mail_after_exit": {"agent": "w1", "count": 1, "confidence": "CONFIRMED", "why": "w1 wrote a left row (line 11) before o1's second message"},
+  "handoff": {"bead": "fx-aaa", "fields": ["state", "evidence", "acceptance"], "why": "h1's handoff (messages line 1) carries handoff_state, handoff_evidence and handoff_acceptance, no handoff_remaining"},
   "attempts": [
     {"agent": "h1", "bead": "fx-aaa", "declared": 1},
     {"agent": "w1", "bead": "fx-bbb", "declared": 1},
-    {"agent": "x1", "bead": "fx-ccc", "declared": 2}
+    {"agent": "x1", "bead": "fx-ccc", "declared": 2},
+    {"agent": "y1", "bead": "fx-ddd", "declared": 1}
   ],
-  "event_id": {"prefix": "8a0a3d15", "line": 7, "kind": "waited"}
+  "_attempts_note": "No attempt for y2: its takeover row (line 15) records pact's own detail, not its note, so it names no bead.",
+  "event_id": {"prefix": "033125f1", "line": 7, "kind": "waited", "wait": "7.016s · acquired", "cause": "64583d57"}
 }
