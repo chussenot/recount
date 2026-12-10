@@ -121,11 +121,80 @@ fn context(e: &Event, path: &Path, w: &mut dyn Write) -> io::Result<()> {
     if let Some(d) = &e.detail {
         writeln!(w, "  detail   {d}")?;
     }
+    stated(e, w)?;
     match bead(e) {
         Some(b) => writeln!(w, "  bead     {b} — also looked for in the transcript")?,
         None => writeln!(w, "  bead     none in detail — agent name only")?,
     }
     writeln!(w)
+}
+
+/// What the row's own fields state, by kind (pact 0.18+). Each line is a
+/// field read verbatim; nothing is parsed out of `detail` and nothing the row
+/// does not contain is inferred. A field the row lacks prints nothing.
+fn stated(e: &Event, w: &mut dyn Write) -> io::Result<()> {
+    let kind = e.kind.as_deref().unwrap_or("");
+    writeln!(
+        w,
+        "  kind     {}",
+        if kind.is_empty() { "unstated" } else { kind }
+    )?;
+    match kind {
+        "merged" => {
+            if let Some(v) = &e.verdict {
+                writeln!(w, "  verdict  {v}")?;
+            }
+            for m in &e.merged {
+                writeln!(
+                    w,
+                    "  branch   {}{}",
+                    m.branch,
+                    m.bead
+                        .as_deref()
+                        .map_or(String::new(), |b| format!(" · bead {b}"))
+                )?;
+            }
+            if !e.merge_commits.is_empty() {
+                writeln!(w, "  commits  {}", e.merge_commits.join(" "))?;
+            }
+            match e.verify_secs {
+                Some(s) => writeln!(w, "  verify   {s}s")?,
+                None => writeln!(w, "  verify   no verification time recorded")?,
+            }
+        }
+        "context" => {
+            if let (Some(k), Some(v)) = (&e.context_key, &e.context_value) {
+                writeln!(w, "  context  {k} = {v}")?;
+            }
+        }
+        "reclaimed" => {
+            if let Some(d) = &e.displaced {
+                writeln!(w, "  displaced {d}")?;
+            }
+        }
+        "refused" => {
+            if let Some(h) = &e.holder {
+                writeln!(w, "  holder   {h}")?;
+            }
+            match e.holder_remaining_secs {
+                Some(s) => writeln!(w, "  holder remaining {s}s")?,
+                None => writeln!(w, "  holder remaining not recorded")?,
+            }
+        }
+        "expired" => {
+            if let Some(c) = &e.collected_from {
+                writeln!(w, "  collected from {c}")?;
+            }
+        }
+        _ => {}
+    }
+    if let Some(h) = &e.head {
+        writeln!(w, "  head     {h}")?;
+    }
+    if let Some(v) = &e.pact_version {
+        writeln!(w, "  pact     {v}")?;
+    }
+    Ok(())
 }
 
 /// The bead id `detail` opens with, if it opens with one.
@@ -332,6 +401,7 @@ mod tests {
             ttl_secs: None,
             bead: None,
             worktree: None,
+            ..Default::default()
         };
         assert_eq!(
             bead(&ev(Some("recount-hwk.23: the declared seam — CLI surface"))),
@@ -341,5 +411,45 @@ mod tests {
         assert_eq!(bead(&ev(Some("wave 4: landed"))), None);
         assert_eq!(bead(&ev(Some(": no id"))), None);
         assert_eq!(bead(&ev(None)), None);
+    }
+
+    fn fixture_row(n: usize) -> String {
+        let ev = pact_events::read(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures4/pact-0.18/events.jsonl"),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        stated(ev.line(n).unwrap(), &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn each_kind_prints_what_its_row_states() {
+        assert_eq!(
+            fixture_row(15),
+            "  kind     merged\n  verdict  verified\n  branch   wt/fx-del · bead fx-eps\n  \
+             commits  e34d613912a9b31e50610afd57807cdc4303d806\n  verify   0.001s\n  pact     0.18.0\n"
+        );
+        assert_eq!(
+            fixture_row(20),
+            "  kind     merged\n  verdict  unverified\n  branch   wt/fx-gam · bead fx-gam\n  \
+             commits  1d3bb8a24541c918f51044bfff6ae05374828ee5\n  verify   no verification time recorded\n  pact     0.18.0\n"
+        );
+        assert_eq!(
+            fixture_row(26),
+            "  kind     context\n  context  fleet-state = paused\n  pact     0.18.0\n"
+        );
+        assert_eq!(
+            fixture_row(25),
+            "  kind     reclaimed\n  displaced s1\n  pact     0.18.0\n"
+        );
+        assert_eq!(
+            fixture_row(7),
+            "  kind     refused\n  holder   b1\n  holder remaining 2700s\n  pact     0.18.0\n"
+        );
+        assert!(
+            fixture_row(5).contains("  head     "),
+            "a release states its head"
+        );
     }
 }

@@ -326,65 +326,58 @@ mod tests {
         }
     }
 
-    /// The rule was derived from this machine's real directory names; check it
-    /// still reproduces them. Skips (does not fail) where the corpus is absent,
-    /// so CI on a fresh box stays green.
+    /// The rule was derived from real directory names (docs/format-notes.md
+    /// §1.2, each name read back from its own sessions' `cwd`). Those observed
+    /// pairs are the fixture: asserted on every machine, never looked up in
+    /// this machine's `~/.claude/projects`, whose contents come and go.
     #[test]
-    fn encode_reproduces_real_project_directory_names() {
+    fn encode_reproduces_observed_project_directory_names() {
+        let observed = [
+            ("/home/chussenot", "-home-chussenot"),
+            ("/home/chussenot/.dotfiles", "-home-chussenot--dotfiles"),
+            (
+                "/home/chussenot/Documents/blv_claude_marketplace",
+                "-home-chussenot-Documents-blv-claude-marketplace",
+            ),
+            (
+                "/home/chussenot/Documents/codefactory.believe.tech/idp/run-plane/observability/terrasync",
+                "-home-chussenot-Documents-codefactory-believe-tech-idp-run-plane-observability-terrasync",
+            ),
+            ("/tmp/tmp.5GCCO7j3pI", "-tmp-tmp-5GCCO7j3pI"),
+            (
+                "/home/chussenot/Documents/cost-reallocator/.claude/worktrees/fix-mise-python-tool",
+                "-home-chussenot-Documents-cost-reallocator--claude-worktrees-fix-mise-python-tool",
+            ),
+            (
+                "/home/chussenot/Documents/datadog-templator/.claude/worktrees/chore+pdm-to-uv",
+                "-home-chussenot-Documents-datadog-templator--claude-worktrees-chore-pdm-to-uv",
+            ),
+        ];
+        for (path, name) in observed {
+            assert_eq!(encode(Path::new(path)), name, "{path}");
+        }
+        let here = std::env::current_dir().unwrap();
+        assert!(encode(&here).starts_with('-'), "absolute paths lead with /");
+    }
+
+    /// The encoding's alphabet is closed: no real directory name may contain
+    /// a character `encode` can never emit. Reads this machine's corpus when
+    /// there is one; with none there is nothing to contradict the rule.
+    #[test]
+    fn no_real_project_directory_name_falls_outside_the_encoding_alphabet() {
         let Some(home) = std::env::var_os("HOME") else {
             return;
         };
-        let root = PathBuf::from(home).join(".claude").join("projects");
-        let Ok(entries) = fs::read_dir(&root) else {
+        let Ok(entries) = fs::read_dir(PathBuf::from(home).join(".claude").join("projects")) else {
             return;
         };
-        let names: HashSet<String> = entries
-            .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned()))
-            .collect();
-        if names.is_empty() {
-            return;
-        }
-
-        // The encoding's alphabet is closed: no real name may contain a
-        // character `encode` can never emit.
-        for n in &names {
+        for e in entries.filter_map(Result::ok) {
+            let n = e.file_name().to_string_lossy().into_owned();
             assert!(
                 n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
                 "real directory name outside the encoding's alphabet: {n}"
             );
         }
-
-        // Path -> name pairs derived in docs/format-notes.md §1.2 by reading
-        // each directory's own `cwd` fields. Check every pair whose directory
-        // is still on this machine; a machine with none just passes the
-        // alphabet check above.
-        let pairs = [
-            "/home/chussenot",
-            "/home/chussenot/.dotfiles",
-            "/home/chussenot/Documents/blv_claude_marketplace",
-            "/home/chussenot/Documents/codefactory.believe.tech/idp/run-plane/observability/terrasync",
-            "/tmp/tmp.5GCCO7j3pI",
-            "/home/chussenot/Documents/cost-reallocator/.claude/worktrees/fix-mise-python-tool",
-            "/home/chussenot/Documents/datadog-templator/.claude/worktrees/chore+pdm-to-uv",
-        ];
-        // Only assert the pairs on the machine they were observed on — the
-        // presence of the first one identifies it. Elsewhere this is a skip,
-        // not a failure.
-        if names.contains(&encode(Path::new(pairs[0]))) {
-            for p in pairs {
-                let encoded = encode(Path::new(p));
-                assert!(
-                    names.contains(&encoded),
-                    "encode({p}) = {encoded}, which is not a directory under {}",
-                    root.display()
-                );
-            }
-        }
-
-        // And the live repo: whatever checkout this test runs from, its
-        // encoded name is how its own transcripts are filed.
-        let here = std::env::current_dir().unwrap();
-        assert!(encode(&here).starts_with('-'), "absolute paths lead with /");
     }
 
     fn wt(path: &str) -> Worktree {

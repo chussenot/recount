@@ -28,10 +28,12 @@ use clap::Parser;
 use crate::cli::{Cli, Command};
 
 mod activity;
+mod beads_log;
 mod cli;
 mod cmd;
 mod connector;
 mod friction;
+mod git;
 mod join;
 mod model;
 mod pact_events;

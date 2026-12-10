@@ -55,6 +55,10 @@ const FIXTURES2: &str = "fixtures2";
 /// pattern its tests name, anonymised from shapes the field-run ledgers show.
 const FIXTURES3: &str = "fixtures3";
 
+/// `tests/fixtures4/` is the pact 0.18.0 ledger `generate.sh` wrote, with its
+/// hand-written `truth.json`.
+const FIXTURES4: &str = "fixtures4";
+
 /// A temporary `$HOME` beside a temporary git repo.
 pub struct Fixture {
     /// Kept alive for the drop; the tree goes when the test does.
@@ -171,6 +175,13 @@ impl Fixture {
     pub fn file3(&self, name: &str, fixture: &str) -> PathBuf {
         let path = self.repo.join(name);
         self.install(FIXTURES3, fixture, &path);
+        path
+    }
+
+    /// Install [`FIXTURES4`]`/<fixture>` at `<repo>/<name>`, creating parents.
+    pub fn file4(&self, name: &str, fixture: &str) -> PathBuf {
+        let path = self.repo.join(name);
+        self.install(FIXTURES4, fixture, &path);
         path
     }
 

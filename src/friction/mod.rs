@@ -23,8 +23,12 @@
 //! transcript, inferred and scored where it does not — and the transcript
 //! reading is [`crate::activity`]. This module only reasons over what they read.
 
+pub mod compare;
+pub mod figure;
 pub mod ledger;
 pub mod plan;
+pub mod progress;
+pub mod tokens;
 pub mod transcript;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -185,6 +189,16 @@ pub struct Finding {
     pub improvement: String,
     pub cause: Cause,
     pub evidence: Vec<Evidence>,
+    /// How the finding's figure was obtained (the evidence contract's `kind`;
+    /// `kind` above names the detector). Filled by [`label`] when a detector
+    /// leaves it unset.
+    pub evidence_kind: Option<figure::Kind>,
+    /// Every source the finding depends on, from [`figure::SOURCES`].
+    pub sources: Vec<&'static str>,
+    /// Named figures beside the finding's duration, e.g. a lease wait's
+    /// `holder_remaining` — `null` inside when the row does not say.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub figures: BTreeMap<&'static str, figure::Figure>,
 }
 
 impl Finding {
@@ -195,6 +209,108 @@ impl Finding {
             std::cmp::Reverse(self.measured_secs.or(self.estimated_secs).unwrap_or(0)),
             std::cmp::Reverse(self.count),
         )
+    }
+}
+
+/// One value of one `pact context set` key, from the row that set it until the
+/// next row for the same key (`null`: still in force at the end of the ledger).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContextSpan {
+    pub key: String,
+    pub value: String,
+    pub from: DateTime<Utc>,
+    pub until: Option<DateTime<Utc>>,
+    /// The `context` row that set it.
+    pub line: usize,
+}
+
+/// The context timeline from `context` rows, in ledger order.
+pub fn context(events: &[Event]) -> Vec<ContextSpan> {
+    let mut rows: Vec<&Event> = events
+        .iter()
+        .filter(|e| e.kind.as_deref() == Some("context"))
+        .collect();
+    rows.sort_by_key(|e| (e.at, e.line));
+    let mut out: Vec<ContextSpan> = Vec::new();
+    for e in rows {
+        let (Some(k), Some(v)) = (&e.context_key, &e.context_value) else {
+            continue;
+        };
+        if let Some(prev) = out.iter_mut().rev().find(|c| &c.key == k) {
+            prev.until.get_or_insert(e.at);
+        }
+        out.push(ContextSpan {
+            key: k.clone(),
+            value: v.clone(),
+            from: e.at,
+            until: None,
+            line: e.line,
+        });
+    }
+    out
+}
+
+/// The value of every key at the end of the timeline.
+pub fn context_in_force(spans: &[ContextSpan]) -> BTreeMap<String, String> {
+    spans
+        .iter()
+        .filter(|c| c.until.is_none())
+        .map(|c| (c.key.clone(), c.value.clone()))
+        .collect()
+}
+
+/// The intervals the orchestrator declared the fleet paused
+/// (`fleet-state paused`). One still open ends at `end`.
+pub fn declared_pauses(spans: &[ContextSpan], end: DateTime<Utc>) -> Vec<Interval> {
+    spans
+        .iter()
+        .filter(|c| c.key == "fleet-state" && c.value == "paused")
+        .map(|c| (c.from, c.until.unwrap_or(end).max(c.from)))
+        .collect()
+}
+
+/// Fill each finding's evidence kind and sources where its detector left them
+/// unset. Sources come from its evidence; the kind is `derived` for a duration
+/// with both ends recorded, `estimated` for one with an inferred end, and
+/// otherwise the weakest of its sources — and never stronger than `estimated`
+/// when the finding is itself less than CONFIRMED.
+pub fn label(findings: &mut [Finding]) {
+    for f in findings {
+        if f.sources.is_empty() {
+            for e in &f.evidence {
+                let s = match e.source {
+                    "receipts" => "read-receipt",
+                    "plan" => "plan.json",
+                    "messages" => "messages",
+                    "transcript" => "transcript",
+                    _ => "ledger",
+                };
+                if !f.sources.contains(&s) {
+                    f.sources.push(s);
+                }
+            }
+            if f.sources.is_empty() {
+                f.sources.push(if f.attribution == "ledger" {
+                    "ledger"
+                } else {
+                    "transcript"
+                });
+            }
+        }
+        if f.evidence_kind.is_none() {
+            let by_shape = if f.measured_secs.is_some() {
+                figure::Kind::Derived
+            } else if f.estimated_secs.is_some() {
+                figure::Kind::Estimated
+            } else {
+                figure::Kind::Observed
+            };
+            let mut k = by_shape.min(figure::weakest(&f.sources));
+            if f.confidence != Confidence::Confirmed {
+                k = k.min(figure::Kind::Estimated);
+            }
+            f.evidence_kind = Some(k);
+        }
     }
 }
 
@@ -319,6 +435,94 @@ pub struct Run {
     /// Agents in the order their last ledger activity happened.
     pub completion_order: Vec<String>,
     pub critical_path: CriticalPath,
+    /// What the run's `merged` rows say about merge verification.
+    pub verification: Verification,
+}
+
+/// Merge verification in one run, from `merged` rows only. A verdict says
+/// whether the merge verification command passed; it never says the work is
+/// right. A ledger with no `merged` rows has `null` here, not zero verified.
+#[derive(Debug, Clone, Serialize)]
+pub struct Verification {
+    /// Merge attempts (merge-mutex acquires) that a `merged` row reports on,
+    /// out of all attempts in the run.
+    pub merged_rows: figure::Figure,
+    /// Verdict → how many rows state it; `null` when no row does.
+    pub verdicts: Option<BTreeMap<String, usize>>,
+    /// Σ `verify_secs` over the rows that carry it.
+    pub verify_secs_total: figure::Figure,
+    pub merges: Vec<MergeVerdict>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MergeVerdict {
+    pub line: usize,
+    pub at: DateTime<Utc>,
+    pub verdict: Option<String>,
+    pub branches: Vec<String>,
+    pub beads: Vec<Option<String>>,
+    /// `observed`; `null` when no verification command ran.
+    pub verify_secs: Option<f64>,
+}
+
+pub fn verification(events: &[&Event]) -> Verification {
+    let attempts = events
+        .iter()
+        .filter(|e| {
+            e.kind.as_deref() == Some("acquired")
+                && e.path
+                    .as_deref()
+                    .is_some_and(|p| p.starts_with(".pact/internal/merge-to-"))
+        })
+        .count();
+    let rows: Vec<&&Event> = events
+        .iter()
+        .filter(|e| e.kind.as_deref() == Some("merged"))
+        .collect();
+    let merges: Vec<MergeVerdict> = rows
+        .iter()
+        .map(|e| MergeVerdict {
+            line: e.line,
+            at: e.at,
+            verdict: e.verdict.clone(),
+            branches: e.merged.iter().map(|m| m.branch.clone()).collect(),
+            beads: e.merged.iter().map(|m| m.bead.clone()).collect(),
+            verify_secs: e.verify_secs,
+        })
+        .collect();
+    let mut verdicts: BTreeMap<String, usize> = BTreeMap::new();
+    for m in &merges {
+        *verdicts
+            .entry(m.verdict.clone().unwrap_or_else(|| "unstated".into()))
+            .or_default() += 1;
+    }
+    let timed: Vec<f64> = merges.iter().filter_map(|m| m.verify_secs).collect();
+    let merged_rows = figure::Figure::count(
+        (!rows.is_empty()).then_some(rows.len()),
+        figure::Kind::Observed,
+        &["merged-row"],
+    )
+    .covering(rows.len(), attempts.max(rows.len()), "merge-mutex acquires in the run")
+    .limited_if(
+        rows.is_empty() && attempts > 0,
+        "no merged rows (pact before 0.18): the merges are known from mutex notes only, and their verification is unknown",
+    );
+    let verify_secs_total = figure::Figure::seconds(
+        (!timed.is_empty()).then(|| timed.iter().sum()),
+        figure::Kind::Derived,
+        &["merged-row"],
+    )
+    .covering(timed.len(), rows.len(), "merged rows in the run")
+    .limited_if(
+        timed.len() < rows.len(),
+        "a merge without a verification command records no verify time",
+    );
+    Verification {
+        merged_rows,
+        verdicts: (!verdicts.is_empty()).then_some(verdicts),
+        verify_secs_total,
+        merges,
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -401,6 +605,7 @@ fn build_run(index: usize, events: &[&Event], waits: &[ledger::Wait]) -> Run {
         agents,
         completion_order,
         critical_path,
+        verification: verification(events),
     }
 }
 
@@ -479,25 +684,22 @@ fn critical_path(
 pub type Interval = (DateTime<Utc>, DateTime<Utc>);
 
 /// Merge intervals and return their total length in seconds.
-pub fn union_secs(mut v: Vec<Interval>) -> i64 {
+pub fn union_secs(v: Vec<Interval>) -> i64 {
+    union(v).iter().map(|(s, e)| (*e - *s).num_seconds()).sum()
+}
+
+/// Overlapping intervals merged, sorted.
+pub fn union(mut v: Vec<Interval>) -> Vec<Interval> {
     v.retain(|(a, b)| b >= a);
     v.sort();
-    let mut total = 0i64;
-    let mut cur: Option<Interval> = None;
+    let mut out: Vec<Interval> = Vec::new();
     for (a, b) in v {
-        match cur {
-            Some((s, e)) if a <= e => cur = Some((s, e.max(b))),
-            Some((s, e)) => {
-                total += (e - s).num_seconds();
-                cur = Some((a, b));
-            }
-            None => cur = Some((a, b)),
+        match out.last_mut() {
+            Some((_, e)) if a <= *e => *e = (*e).max(b),
+            _ => out.push((a, b)),
         }
     }
-    if let Some((s, e)) = cur {
-        total += (e - s).num_seconds();
-    }
-    total
+    out
 }
 
 /// A short human duration: `42s`, `7m`, `3h12m`.
@@ -532,6 +734,7 @@ mod tests {
             ttl_secs: None,
             bead: None,
             worktree: None,
+            ..Default::default()
         }
     }
 

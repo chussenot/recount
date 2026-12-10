@@ -7,8 +7,8 @@
 //! the per-agent view cannot, above all when one orchestrator identity acts
 //! for many sub-agents and pact files every hold under that one name:
 //!
-//! - when each bead started, closed and merged, and so how long it waited to
-//!   be dispatched after its last dependency became available;
+//! - when each bead was first seen, closed and merged, and so how long after
+//!   its last dependency became available its first ledger row came;
 //! - how long each wave and each gate took, and the gap between waves;
 //! - which work the plan did not contain;
 //! - the chain of dependencies that bounded the run.
@@ -17,10 +17,12 @@
 //! a time MEANS, and each figure says so:
 //!
 //! - **start**: the bead's first row (an acquire, usually).
-//! - **closed**: its first `handoff` message, which pact writes when the bead
-//!   is closed in bd. A bead with no dependents writes none; its close is then
-//!   approximated by its last release, and the row says which.
-//! - **merged**: the merge-mutex acquire whose note names the bead's branch.
+//! - **closed**: when bd closed it (`.beads/interactions.jsonl`, observed);
+//!   else its first `handoff`, else its last release, both estimates, and the
+//!   row says which. A handoff is not a close: pact sends one optionally, for
+//!   beads with dependents, before, after or without `bd close`.
+//! - **merged**: the `merged` row (pact 0.18) that lands it; on older ledgers
+//!   the merge-mutex acquire whose note names the bead's branch.
 //! - **available**: merged if known, else closed: in a worktree fleet a
 //!   dependent cannot see the work until it merges.
 //!
@@ -33,13 +35,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use super::figure::Figure;
 use super::{human, Category, Cause, Confidence, Evidence, Finding, EVIDENCE_CAP};
 use crate::pact_events::Event;
 use crate::pact_messages::Message;
 use crate::pact_plan::Plan;
 
-/// A dispatch delay shorter than this is scheduling noise.
-pub const DISPATCH_MIN_SECS: i64 = 600;
+/// A ready-to-first-activity interval shorter than this is scheduling noise.
+pub const READY_MIN_SECS: i64 = 600;
 /// A merge lag shorter than this is the merge itself.
 pub const MERGE_LAG_MIN_SECS: i64 = 600;
 /// An identity writing from this many worktrees is acting for others.
@@ -61,24 +64,47 @@ pub struct BeadRow {
     pub start: Option<DateTime<Utc>>,
     pub last_release: Option<DateTime<Utc>>,
     pub closed: Option<DateTime<Utc>>,
-    /// `handoff` when a handoff message dates the close, `last-release`
-    /// when the last release stands in for it, `null` when neither exists.
+    /// `bead-closed` when bd's export records the close (observed);
+    /// `handoff` when the bead's first handoff stands in for it, `last-release`
+    /// when its last release does (both estimated); `null` when nothing does.
+    /// A handoff is not a close: pact sends one optionally, for beads with
+    /// dependents, before, after or without `bd close`.
     pub closed_from: Option<&'static str>,
+    /// The bead's first handoff message, whatever dates `closed`.
+    pub handed_off: Option<DateTime<Utc>>,
+    /// When `pact plan add` added it to the plan; `null` for a bead the plan
+    /// had from the start.
+    pub added: Option<DateTime<Utc>>,
     pub merged: Option<DateTime<Utc>>,
+    /// `merged-row` when a `merged` row (pact 0.18+) dates the merge,
+    /// `mutex-note` when only the merge-mutex acquire's note names the
+    /// branch, `null` when nothing records a merge.
+    pub merged_from: Option<&'static str>,
+    /// The verdict of the `merged` row that landed it, else of the last one
+    /// that named it (a `reverted` bead has a verdict and no `merged`).
+    pub verdict: Option<String>,
+    /// That row's `verify_secs`: observed, `null` when no command ran.
+    pub verify_secs: Option<f64>,
     pub available: Option<DateTime<Utc>>,
     /// start → closed (or last release).
     pub span_secs: Option<i64>,
     /// The latest `available` among its dependencies; `null` when one of them
     /// never appears in the ledger.
     pub ready: Option<DateTime<Utc>>,
-    /// start − ready, less any fleet-wide pause in between (`paused_secs`).
-    /// Negative: it started before its dependencies were in.
-    pub dispatch_secs: Option<i64>,
-    /// Ledger silence of at least the run-split gap between ready and start:
-    /// time nobody worked, so not time this bead waited for dispatch.
+    /// First observed activity − ready, less any pause in between
+    /// (`paused_secs`). Not a dispatch delay: nothing records when the agent
+    /// was started, and it may have worked before its first lease. Negative:
+    /// its first row came before its dependencies were in.
+    pub ready_to_first_activity_secs: Option<i64>,
+    /// The same interval as a figure.
+    pub ready_to_first_observed_activity: Option<Figure>,
+    /// Ledger silence of at least the run-split gap, and time under a declared
+    /// `fleet-state paused`, between ready and first activity.
     pub paused_secs: Option<i64>,
-    /// merged − last release.
+    /// merged − closed.
     pub merge_lag_secs: Option<i64>,
+    /// The same interval as a figure, whose kind follows the closure source.
+    pub merge_lag: Option<Figure>,
     #[serde(skip)]
     first_line: usize,
     /// How many merge-mutex acquires named its branch. More than one is a
@@ -86,6 +112,19 @@ pub struct BeadRow {
     pub merge_count: usize,
     #[serde(skip)]
     merge_lines: Vec<usize>,
+    /// What became of the bead: `verified-merged` (landed, the merge
+    /// verification command passed), `merged-unverified` (landed without a
+    /// passing command, or known only from a mutex note), `closed-unmerged`
+    /// (closed in the tracker or handed off, never landed), `abandoned` (no
+    /// landing and no close, and its last hold expired or was reclaimed, or its
+    /// last merge was reverted), `open` (none of these: in progress, or not
+    /// started, as far as the records go).
+    pub outcome: &'static str,
+    /// The record that decided `outcome`, in words.
+    pub outcome_why: String,
+    /// How the bead's last hold ended, by row kind; `null` without holds.
+    #[serde(skip)]
+    last_hold_end: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -118,6 +157,8 @@ pub struct PlanReport {
     pub waves: Vec<WaveRow>,
     pub unplanned: Vec<String>,
     pub merges: usize,
+    /// Outcome → beads, over every bead in the report.
+    pub outcomes: BTreeMap<&'static str, usize>,
     pub critical_path: Vec<PathStep>,
     pub critical_path_note: &'static str,
 }
@@ -126,13 +167,6 @@ fn internal(e: &Event) -> bool {
     e.path
         .as_deref()
         .is_some_and(|p| p.starts_with(".pact/internal/"))
-}
-
-fn merge_acquire(e: &Event) -> bool {
-    e.kind.as_deref() == Some("acquired")
-        && e.path
-            .as_deref()
-            .is_some_and(|p| p.starts_with(".pact/internal/merge-to-"))
 }
 
 /// The branches a merge note names: `merging wt/a wt/b into main`.
@@ -148,12 +182,14 @@ fn merged_branches(detail: &str) -> Vec<&str> {
 /// names a bead and no plan was read: there is nothing to say.
 /// `pause_secs`: ledger silence at least this long is a pause of the whole
 /// fleet (the same threshold that splits runs), and is taken out of every
-/// dispatch delay it falls inside.
+/// ready-to-first-activity interval it falls inside.
 pub fn analyse(
     events: &[&Event],
     msgs: &[&Message],
     plan: Option<&Plan>,
     pause_secs: i64,
+    closes: &BTreeMap<String, DateTime<Utc>>,
+    declared: &[super::Interval],
 ) -> Option<PlanReport> {
     let mut beads: BTreeMap<String, BeadRow> = BTreeMap::new();
     let mut branch_bead: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
@@ -171,16 +207,26 @@ pub fn analyse(
         last_release: None,
         closed: None,
         closed_from: None,
+        handed_off: None,
+        added: plan.and_then(|p| p.additions.iter().find(|a| a.bead == b).and_then(|a| a.at)),
         merged: None,
+        merged_from: None,
+        verdict: None,
+        verify_secs: None,
         available: None,
         span_secs: None,
         ready: None,
-        dispatch_secs: None,
+        ready_to_first_activity_secs: None,
+        ready_to_first_observed_activity: None,
         paused_secs: None,
         merge_lag_secs: None,
+        merge_lag: None,
         first_line: 0,
         merge_count: 0,
         merge_lines: Vec::new(),
+        outcome: "open",
+        outcome_why: String::new(),
+        last_hold_end: None,
     };
     if let Some(p) = plan {
         for b in p.beads() {
@@ -249,21 +295,75 @@ pub fn analyse(
             .map(str::to_string)
             .or_else(|| owner.get(br).cloned())
     };
+    // Each merge attempt is a merge-mutex acquire. A `merged` row written
+    // while that acquire's mutex is held supersedes the acquire's note: the
+    // row names the branch AND the bead pact resolved for it, so it decides
+    // the attribution when the two disagree, and its verdict says whether
+    // anything landed.
     let mut merges = 0;
-    let mut merged_into: Vec<(String, &Event)> = Vec::new();
-    for e in events.iter().filter(|e| merge_acquire(e)) {
-        merges += 1;
-        for br in merged_branches(e.detail.as_deref().unwrap_or("")) {
-            if let Some(b) = bead_of(br) {
-                merged_into.push((b, e));
+    let mut by_note: Vec<&Event> = Vec::new();
+    let mut rows: Vec<&Event> = Vec::new();
+    let mut open: BTreeMap<&str, (&Event, bool)> = BTreeMap::new();
+    let mut sorted: Vec<&&Event> = events.iter().collect();
+    sorted.sort_by_key(|e| (e.at, e.line));
+    for e in sorted {
+        let Some(path) = e
+            .path
+            .as_deref()
+            .filter(|p| p.starts_with(".pact/internal/merge-to-"))
+        else {
+            continue;
+        };
+        match e.kind.as_deref() {
+            Some("acquired") => {
+                merges += 1;
+                if let Some((a, false)) = open.insert(path, (e, false)) {
+                    by_note.push(a);
+                }
+            }
+            Some("merged") => {
+                rows.push(e);
+                if let Some(o) = open.get_mut(path) {
+                    o.1 = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    by_note.extend(open.into_values().filter(|(_, seen)| !seen).map(|(a, _)| a));
+    by_note.sort_by_key(|e| e.line);
+    let mut merged_into: Vec<(String, &Event, &'static str)> = Vec::new();
+    for e in &rows {
+        for m in &e.merged {
+            if let Some(b) = m.bead.clone().or_else(|| bead_of(&m.branch)) {
+                merged_into.push((b, e, "merged-row"));
             }
         }
     }
-    for (b, e) in merged_into {
-        // A planned bead seen only in a merge note (a read-only review that
-        // leased nothing) still exists: it was merged.
+    for e in by_note {
+        for br in merged_branches(e.detail.as_deref().unwrap_or("")) {
+            if let Some(b) = bead_of(br) {
+                merged_into.push((b, e, "mutex-note"));
+            }
+        }
+    }
+    merged_into.sort_by_key(|(_, e, _)| (e.at, e.line));
+    for (b, e, from) in merged_into {
+        // A planned bead seen only in a merge (a read-only review that leased
+        // nothing) still exists: it was merged.
         let row = beads.entry(b.clone()).or_insert_with(|| blank(&b));
-        row.merged.get_or_insert(e.at);
+        let landed = !matches!(e.verdict.as_deref(), Some("reverted" | "revert-failed"));
+        if row.merged.is_none() {
+            row.verdict = e.verdict.clone();
+            row.verify_secs = e.verify_secs;
+            row.merged_from = Some(from);
+        }
+        if !landed {
+            continue;
+        }
+        if row.merged.is_none() {
+            row.merged = Some(e.at);
+        }
         if !row.merge_lines.contains(&e.line) {
             row.merge_count += 1;
             row.merge_lines.push(e.line);
@@ -282,28 +382,84 @@ pub fn analyse(
             }
         }
         if let Some(row) = beads.get_mut(from) {
-            if row.closed.is_none_or(|c| m.at < c) {
-                row.closed = Some(m.at);
-                row.closed_from = Some("handoff");
+            if row.handed_off.is_none_or(|c| m.at < c) {
+                row.handed_off = Some(m.at);
             }
         }
     }
-    for row in beads.values_mut() {
-        if row.closed.is_none() && row.last_release.is_some() {
-            row.closed = row.last_release;
-            row.closed_from = Some("last-release");
-        }
+    for (b, row) in beads.iter_mut() {
+        (row.closed, row.closed_from) = if let Some(c) = closes.get(b) {
+            (Some(*c), Some("bead-closed"))
+        } else if row.handed_off.is_some() {
+            (row.handed_off, Some("handoff"))
+        } else if row.last_release.is_some() {
+            (row.last_release, Some("last-release"))
+        } else {
+            (None, None)
+        };
         row.available = row.merged.or(row.closed);
         row.span_secs = row
             .start
             .zip(row.closed)
             .map(|(s, c)| (c - s).num_seconds());
-        row.merge_lag_secs = row
-            .merged
-            .zip(row.last_release)
-            .map(|(m, r)| (m - r).num_seconds());
+        let lag = row.merged.zip(row.closed).map(|(m, c)| m - c);
+        row.merge_lag_secs = lag.map(|d| d.num_seconds());
+        if let (Some(d), Some(m), Some(c)) = (lag, row.merged_from, row.closed_from) {
+            row.merge_lag = Some(Figure::derived_seconds(Some(secs(d)), &[m, c]));
+        }
     }
-    let silences = silences(events, pause_secs);
+    // How each bead's last hold ended. Ending rows (an expiry, a reclaim)
+    // carry no bead, so they are tied to the acquire they close, by path.
+    let mut holding: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut ordered: Vec<&&Event> = events.iter().collect();
+    ordered.sort_by_key(|e| (e.at, e.line));
+    for e in ordered {
+        let Some(path) = e.path.as_deref().filter(|_| !internal(e)) else {
+            continue;
+        };
+        let end: Option<&'static str> = match e.kind.as_deref() {
+            Some("acquired") => {
+                if let Some(b) = e.bead.as_deref() {
+                    holding.insert(path, b);
+                }
+                None
+            }
+            Some("released") => Some("released"),
+            Some("expired") => Some("expired"),
+            Some("reclaimed") => Some("reclaimed"),
+            Some("stolen") => Some("stolen"),
+            Some("force-released") => Some("force-released"),
+            _ => None,
+        };
+        if let Some(k) = end {
+            if let Some(b) = holding.remove(path) {
+                if let Some(row) = beads.get_mut(b) {
+                    row.last_hold_end = Some(k);
+                }
+            }
+        }
+    }
+    for row in beads.values_mut() {
+        (row.outcome, row.outcome_why) = outcome(row);
+    }
+    let mut silences = silences(events, pause_secs);
+    silences.extend(declared.iter().copied());
+    let silences = super::union(silences);
+    // What dated each bead's availability: its landing's source, else its
+    // closure's.
+    let from_of: BTreeMap<String, Option<&'static str>> = beads
+        .iter()
+        .map(|(b, r)| {
+            (
+                b.clone(),
+                if r.merged.is_some() {
+                    r.merged_from
+                } else {
+                    r.closed_from
+                },
+            )
+        })
+        .collect();
     let avail: BTreeMap<String, Option<DateTime<Utc>>> = beads
         .iter()
         .map(|(b, r)| (b.clone(), r.available))
@@ -321,7 +477,24 @@ pub fn analyse(
         if let (Some(s), Some(r)) = (row.start, row.ready) {
             let paused = paused_between(&silences, r, s);
             row.paused_secs = (paused > 0).then_some(paused);
-            row.dispatch_secs = Some((s - r).num_seconds() - paused);
+            let d = (s - r).num_milliseconds() as f64 / 1000.0 - paused as f64;
+            row.ready_to_first_activity_secs = Some((s - r).num_seconds() - paused);
+            // Ready is a landing (merged row or note) or a close of some kind;
+            // the first activity is a ledger row.
+            let mut src: Vec<&'static str> = vec!["plan.json", "ledger"];
+            for dep in &row.deps {
+                if let Some(f) = from_of.get(dep).copied().flatten() {
+                    src.push(f);
+                }
+            }
+            if paused > 0 && !declared.is_empty() {
+                src.push("context-row");
+            }
+            row.ready_to_first_observed_activity = Some(
+                Figure::derived_seconds((d >= 0.0).then_some(d), &src)
+                    .limited("the first ledger row naming the bead is not its dispatch: the agent may have started earlier and leased late")
+                    .limited_if(d < 0.0, "its first row came before its dependencies were in: no wait to measure"),
+            );
         }
     }
 
@@ -368,6 +541,22 @@ pub fn analyse(
         None => Vec::new(),
     };
     let critical_path = critical_path(&beads);
+    let outcomes: BTreeMap<&'static str, usize> = {
+        let mut m: BTreeMap<&'static str, usize> = [
+            "verified-merged",
+            "merged-unverified",
+            "closed-unmerged",
+            "abandoned",
+            "open",
+        ]
+        .into_iter()
+        .map(|k| (k, 0))
+        .collect();
+        for b in beads.values() {
+            *m.entry(b.outcome).or_default() += 1;
+        }
+        m
+    };
     Some(PlanReport {
         source: if plan.is_some() { "plan.json" } else { "ledger" },
         plan_at: plan.and_then(|p| p.at),
@@ -375,12 +564,58 @@ pub fn analyse(
         waves,
         unplanned,
         merges,
+        outcomes,
         critical_path,
         critical_path_note: "estimated: follows the plan's dependency edges (and handoff threads) back from the last bead with a dependency to become available, taking at each step the dependency that became available latest. Dependencies outside the plan, and any limit on how many beads ran at once, are not visible to it.",
     })
 }
 
 /// Every stretch of ledger silence at least `min_secs` long.
+fn outcome(row: &BeadRow) -> (&'static str, String) {
+    if row.merged.is_some() {
+        return match (row.verdict.as_deref(), row.merged_from) {
+            (Some("verified"), _) => ("verified-merged", "a merged row with verdict verified".into()),
+            (Some(v), _) => ("merged-unverified", format!("a merged row with verdict {v}")),
+            (None, Some("mutex-note")) => (
+                "merged-unverified",
+                "landed by a merge-mutex note; no merged row says whether a verification command ran"
+                    .into(),
+            ),
+            (None, _) => ("merged-unverified", "landed; no verdict recorded".into()),
+        };
+    }
+    if let Some(src @ ("bead-closed" | "handoff")) = row.closed_from {
+        return (
+            "closed-unmerged",
+            format!("closed ({src}) and never landed"),
+        );
+    }
+    if matches!(row.verdict.as_deref(), Some("reverted" | "revert-failed")) {
+        return (
+            "abandoned",
+            "its last merge was reverted and nothing landed after".into(),
+        );
+    }
+    if let Some(k @ ("expired" | "reclaimed")) = row.last_hold_end {
+        return (
+            "abandoned",
+            format!("no landing and no close; its last hold was {k}"),
+        );
+    }
+    (
+        "open",
+        if row.start.is_none() {
+            "no ledger row names it".into()
+        } else {
+            "no landing, no close, and its last hold was not lost".into()
+        },
+    )
+}
+
+fn secs(d: chrono::Duration) -> f64 {
+    d.num_milliseconds() as f64 / 1000.0
+}
+
 fn silences(events: &[&Event], min_secs: i64) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
     let mut at: Vec<DateTime<Utc>> = events.iter().map(|e| e.at).collect();
     at.sort();
@@ -440,6 +675,9 @@ fn critical_path(beads: &BTreeMap<String, BeadRow>) -> Vec<PathStep> {
 
 fn base(kind: &'static str, row: &BeadRow, start: DateTime<Utc>) -> Finding {
     Finding {
+        evidence_kind: None,
+        sources: Vec::new(),
+        figures: BTreeMap::new(),
         category: Category::Orchestration,
         kind,
         agent: row.agents.first().cloned(),
@@ -460,6 +698,69 @@ fn base(kind: &'static str, row: &BeadRow, start: DateTime<Utc>) -> Finding {
     }
 }
 
+/// `unverified-landing` and `reverted-merge`, from `merged` rows alone: the
+/// row states its verdict, so both are CONFIRMED and observed. Neither says
+/// anything about whether the work is right — only whether the merge
+/// verification command ran and passed.
+pub fn verification_findings(events: &[&Event]) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for e in events
+        .iter()
+        .filter(|e| e.kind.as_deref() == Some("merged"))
+    {
+        let (kind, summary, why) = match e.verdict.as_deref() {
+            Some("unverified") => (
+                "unverified-landing",
+                "landed without a merge verification command",
+                "nothing ran at the merge, so the record cannot say whether the merge verification command would have passed",
+            ),
+            Some(v @ ("reverted" | "revert-failed")) => (
+                "reverted-merge",
+                if v == "reverted" {
+                    "was reverted: the merge verification command failed on the merged result"
+                } else {
+                    "failed the merge verification command and the revert failed too"
+                },
+                "the branch did not land; the work behind it is waiting on a fix",
+            ),
+            _ => continue,
+        };
+        let branches: Vec<&str> = e.merged.iter().map(|m| m.branch.as_str()).collect();
+        let beads: Vec<&str> = e.merged.iter().filter_map(|m| m.bead.as_deref()).collect();
+        out.push(Finding {
+            evidence_kind: Some(super::figure::Kind::Observed),
+            sources: vec!["merged-row"],
+            figures: BTreeMap::new(),
+            category: if kind == "reverted-merge" { Category::Rework } else { Category::Orchestration },
+            kind,
+            agent: Some(e.agent.clone()),
+            counterpart: None,
+            paths: Vec::new(),
+            attribution: "ledger".into(),
+            start: e.at,
+            end: None,
+            measured_secs: None,
+            estimated_secs: None,
+            count: 1,
+            confidence: Confidence::Confirmed,
+            summary: format!(
+                "{}{} {summary}",
+                branches.join(", "),
+                if beads.is_empty() { String::new() } else { format!(" ({})", beads.join(", ")) }
+            ),
+            why: why.into(),
+            improvement: if kind == "unverified-landing" {
+                "merge with `pact merge --verify '<command>'` so each landing records whether the merge verification command passed".into()
+            } else {
+                "fix the branch and merge it again; the verdict row names what failed".into()
+            },
+            cause: Cause::AgentBehavior,
+            evidence: vec![Evidence::ledger(e, e.detail.clone().unwrap_or_default())],
+        });
+    }
+    out
+}
+
 /// Findings from the bead analysis, plus the two identity findings that need
 /// only the ledger.
 pub fn findings(report: Option<&PlanReport>, events: &[&Event]) -> Vec<Finding> {
@@ -468,20 +769,32 @@ pub fn findings(report: Option<&PlanReport>, events: &[&Event]) -> Vec<Finding> 
     let by_bead: BTreeMap<&str, &BeadRow> = r.beads.iter().map(|b| (b.bead.as_str(), b)).collect();
     let first_row = |b: &BeadRow| events.iter().find(|e| e.line == b.first_line).copied();
     for b in &r.beads {
-        if let (Some(d), Some(start), Some(ready)) = (b.dispatch_secs, b.start, b.ready) {
+        if let (Some(d), Some(start), Some(ready)) =
+            (b.ready_to_first_activity_secs, b.start, b.ready)
+        {
             let gating = b
                 .deps
                 .iter()
                 .filter_map(|d| by_bead.get(d.as_str()))
                 .max_by_key(|r| r.available)
                 .map(|r| r.bead.clone());
-            if d >= DISPATCH_MIN_SECS {
-                let mut f = base("dispatch-delay", b, ready);
+            if d >= READY_MIN_SECS {
+                let mut f = base("ready-to-first-activity", b, ready);
                 f.end = Some(start);
-                f.estimated_secs = Some(d);
+                if let Some(fig) = &b.ready_to_first_observed_activity {
+                    f.evidence_kind = Some(fig.kind);
+                    f.sources = fig.sources.clone();
+                }
+                // Both ends recorded only when ready came from a landing or an
+                // observed close; a handoff or last release makes it an estimate.
+                if f.evidence_kind == Some(super::figure::Kind::Derived) {
+                    f.measured_secs = Some(d);
+                } else {
+                    f.estimated_secs = Some(d);
+                }
                 f.counterpart = gating.clone();
                 f.summary = format!(
-                    "{} started {} after its last dependency{} became available{}",
+                    "{}'s first ledger row came {} after its last dependency{} became available{} (not a dispatch delay: nothing records when its agent started)",
                     b.bead,
                     human(d),
                     gating
@@ -493,7 +806,7 @@ pub fn findings(report: Option<&PlanReport>, events: &[&Event]) -> Vec<Finding> 
                         .unwrap_or_default()
                 );
                 f.why = "every dependency the plan lists had closed (and merged, where the ledger shows a merge); nothing recorded says what the bead waited for: a limit on concurrent agents, a wave boundary, the orchestrator's attention, or a dependency the plan does not list".into();
-                f.improvement = "dispatch a bead when its dependencies merge (`bd ready`) rather than when its wave opens; if a concurrency cap is the reason, the cap, not the plan, sets the pace".into();
+                f.improvement = "start a bead when its dependencies merge (`bd ready`) rather than when its wave opens; if a concurrency cap is the reason, the cap, not the plan, sets the pace".into();
                 if let Some(e) = first_row(b) {
                     f.evidence
                         .push(Evidence::ledger(e, format!("first row for {}", b.bead)));
@@ -529,16 +842,31 @@ pub fn findings(report: Option<&PlanReport>, events: &[&Event]) -> Vec<Finding> 
                 out.push(f);
             }
         }
-        if let (Some(lag), Some(rel), Some(merged)) = (b.merge_lag_secs, b.last_release, b.merged) {
+        if let (Some(lag), Some(closed), Some(merged)) = (b.merge_lag_secs, b.closed, b.merged) {
             if lag >= MERGE_LAG_MIN_SECS {
-                let mut f = base("merge-lag", b, rel);
+                let mut f = base("merge-lag", b, closed);
                 f.end = Some(merged);
-                f.measured_secs = Some(lag);
-                f.confidence = Confidence::Confirmed;
+                let observed = b.closed_from == Some("bead-closed");
+                if observed {
+                    f.measured_secs = Some(lag);
+                    f.confidence = Confidence::Confirmed;
+                } else {
+                    f.estimated_secs = Some(lag);
+                    f.confidence = Confidence::Strong;
+                }
+                if let Some(fig) = &b.merge_lag {
+                    f.evidence_kind = Some(fig.kind);
+                    f.sources = fig.sources.clone();
+                }
                 f.summary = format!(
-                    "{} was merged {} after its last release",
+                    "{} was merged {} after {}",
                     b.bead,
-                    human(lag)
+                    human(lag),
+                    match b.closed_from {
+                        Some("bead-closed") => "it was closed in the tracker",
+                        Some("handoff") => "its handoff (the tracker records no close)",
+                        _ => "its last release (the tracker records no close)",
+                    }
                 );
                 f.why = "the work was finished and released, and sat outside the main branch, invisible to every bead that depends on it, until the merge".into();
                 f.improvement = "merge each branch when its bead closes (`pact merge --verify`) instead of batching merges".into();
@@ -546,6 +874,7 @@ pub fn findings(report: Option<&PlanReport>, events: &[&Event]) -> Vec<Finding> 
             }
         }
     }
+    out.extend(verification_findings(events));
     for b in r.beads.iter().filter(|b| b.merge_count > 1) {
         let lines: Vec<&Event> = b
             .merge_lines
@@ -585,6 +914,9 @@ pub fn findings(report: Option<&PlanReport>, events: &[&Event]) -> Vec<Finding> 
             .unwrap_or_else(Utc::now);
         let spans: i64 = rows.iter().filter_map(|b| b.span_secs).sum();
         let mut f = Finding {
+            evidence_kind: None,
+            sources: Vec::new(),
+            figures: BTreeMap::new(),
             category: Category::Orchestration,
             kind: "unplanned-work",
             agent: None,
@@ -657,6 +989,9 @@ fn identity(events: &[&Event]) -> Vec<Finding> {
             )
         };
         out.push(Finding {
+            evidence_kind: None,
+            sources: Vec::new(),
+            figures: BTreeMap::new(),
             category: Category::Orchestration,
             kind: "shared-identity",
             agent: Some(agent.to_string()),
@@ -693,6 +1028,9 @@ fn identity(events: &[&Event]) -> Vec<Finding> {
     for (agent, rs) in collisions {
         let paths: BTreeSet<String> = rs.iter().filter_map(|e| e.path.clone()).collect();
         out.push(Finding {
+            evidence_kind: None,
+            sources: Vec::new(),
+            figures: BTreeMap::new(),
             category: Category::Coordination,
             kind: "self-refusal",
             agent: Some(agent.to_string()),
@@ -755,6 +1093,7 @@ mod tests {
             ttl_secs: None,
             bead: bead.map(Into::into),
             worktree: Some(branch.trim_start_matches("wt/").into()),
+            ..Default::default()
         }
     }
 
@@ -823,12 +1162,12 @@ mod tests {
         ];
         let refs: Vec<&Event> = events.iter().collect();
         let p = plan();
-        let r = analyse(&refs, &[], Some(&p), 7200).unwrap();
+        let r = analyse(&refs, &[], Some(&p), 7200, &BTreeMap::new(), &[]).unwrap();
         let a = r.beads.iter().find(|b| b.bead == "a").unwrap();
         assert_eq!(a.merge_lag_secs, Some(1200));
         assert_eq!(a.closed_from, Some("last-release"));
         let b = r.beads.iter().find(|b| b.bead == "b").unwrap();
-        assert_eq!(b.dispatch_secs, Some(3600));
+        assert_eq!(b.ready_to_first_activity_secs, Some(3600));
         assert_eq!(r.waves.len(), 2);
         assert_eq!(r.waves[0].gap_after_secs, Some(3600));
         assert_eq!(
@@ -839,12 +1178,16 @@ mod tests {
             ["b", "a"]
         );
         let f = findings(Some(&r), &refs);
-        assert!(f
-            .iter()
-            .any(|f| f.kind == "dispatch-delay" && f.estimated_secs == Some(3600)));
-        assert!(f
-            .iter()
-            .any(|f| f.kind == "merge-lag" && f.measured_secs == Some(1200)));
+        assert!(f.iter().any(|f| f.kind == "ready-to-first-activity"
+            && f.estimated_secs == Some(3600)
+            && f.evidence_kind == Some(super::super::figure::Kind::Estimated)));
+        assert!(
+            f.iter().any(|f| f.kind == "merge-lag"
+                && f.estimated_secs == Some(1200)
+                && f.evidence_kind == Some(super::super::figure::Kind::Estimated)
+                && f.sources == ["mutex-note", "last-release"]),
+            "a close known only from the last release makes the lag an estimate"
+        );
         // "o" wrote from two worktrees only: not a shared-identity finding.
         assert!(!f.iter().any(|f| f.kind == "shared-identity"));
     }
@@ -885,7 +1228,7 @@ mod tests {
         ];
         let refs: Vec<&Event> = events.iter().collect();
         let p = plan();
-        let r = analyse(&refs, &[], Some(&p), 7200).unwrap();
+        let r = analyse(&refs, &[], Some(&p), 7200, &BTreeMap::new(), &[]).unwrap();
         assert_eq!(r.unplanned, ["x9"]);
         let f = findings(Some(&r), &refs);
         let u = f.iter().find(|f| f.kind == "unplanned-work").unwrap();
@@ -1026,7 +1369,7 @@ mod tests {
             ));
         }
         let refs: Vec<&Event> = e.iter().collect();
-        let r = analyse(&refs, &[], Some(&p), 7200).unwrap();
+        let r = analyse(&refs, &[], Some(&p), 7200, &BTreeMap::new(), &[]).unwrap();
         let get = |id: &str| r.beads.iter().find(|b| b.bead == id).unwrap();
         assert_eq!(get("a").merge_count, 1);
         assert_eq!(get("b").merge_count, 2);
@@ -1085,13 +1428,193 @@ mod tests {
             ),
         ];
         let refs: Vec<&Event> = e.iter().collect();
-        let r = analyse(&refs, &[], Some(&p), 7200).unwrap();
+        let r = analyse(&refs, &[], Some(&p), 7200, &BTreeMap::new(), &[]).unwrap();
         let b = r.beads.iter().find(|b| b.bead == "b").unwrap();
         assert_eq!(b.paused_secs, Some(3 * 3600));
-        assert_eq!(b.dispatch_secs, Some(20 * 60));
+        assert_eq!(b.ready_to_first_activity_secs, Some(20 * 60));
         let f = findings(Some(&r), &refs);
-        let d = f.iter().find(|f| f.kind == "dispatch-delay").unwrap();
+        let d = f
+            .iter()
+            .find(|f| f.kind == "ready-to-first-activity")
+            .unwrap();
+        // Ready rests on a last release here, so the interval is an estimate.
         assert_eq!(d.estimated_secs, Some(20 * 60));
         assert!(d.summary.contains("not counting 3h"), "{}", d.summary);
+    }
+
+    #[test]
+    fn a_handoff_is_never_a_close_and_the_lag_kind_follows_the_close() {
+        let Read::Present(p) = parse(r#"{"edges":{"a":[],"b":[],"c":[]}}"#) else {
+            unreachable!()
+        };
+        let merged = |line, at: &str, bead: &str| Event {
+            kind: Some("merged".into()),
+            verdict: Some("verified".into()),
+            merged: vec![crate::pact_events::MergedBranch {
+                branch: format!("wt/{bead}"),
+                bead: Some(bead.into()),
+            }],
+            ..ev(
+                line,
+                at,
+                "m",
+                "merged",
+                ".pact/internal/merge-to-main",
+                None,
+                "main",
+                "",
+            )
+        };
+        let e = [
+            ev(
+                1,
+                "2026-12-10T09:00:00Z",
+                "x",
+                "acquired",
+                "a.rs",
+                Some("a"),
+                "wt/a",
+                "",
+            ),
+            ev(
+                2,
+                "2026-12-10T09:10:00Z",
+                "x",
+                "released",
+                "a.rs",
+                Some("a"),
+                "wt/a",
+                "",
+            ),
+            ev(
+                3,
+                "2026-12-10T09:00:00Z",
+                "y",
+                "acquired",
+                "b.rs",
+                Some("b"),
+                "wt/b",
+                "",
+            ),
+            ev(
+                4,
+                "2026-12-10T09:10:00Z",
+                "y",
+                "released",
+                "b.rs",
+                Some("b"),
+                "wt/b",
+                "",
+            ),
+            ev(
+                5,
+                "2026-12-10T09:00:00Z",
+                "z",
+                "acquired",
+                "c.rs",
+                Some("c"),
+                "wt/c",
+                "",
+            ),
+            merged(6, "2026-12-10T10:00:00Z", "a"),
+            merged(7, "2026-12-10T10:00:00Z", "b"),
+        ];
+        let handoff = |line, at: &str, from: &str| Message {
+            line,
+            id: format!("m{line}"),
+            at: crate::model::parse_ts(at).unwrap(),
+            from: from.into(),
+            to: Vec::new(),
+            subject: String::new(),
+            kind: "handoff".into(),
+            about: Vec::new(),
+            in_reply_to: None,
+            thread: Some("bead:later".into()),
+            handoff_from: Some(from.into()),
+        };
+        let msgs = [
+            handoff(1, "2026-12-10T09:20:00Z", "a"),
+            handoff(2, "2026-12-10T09:30:00Z", "b"),
+        ];
+        let m: Vec<&Message> = msgs.iter().collect();
+        let closes: BTreeMap<String, DateTime<Utc>> = [(
+            "a".to_string(),
+            crate::model::parse_ts("2026-12-10T09:15:00Z").unwrap(),
+        )]
+        .into();
+        let refs: Vec<&Event> = e.iter().collect();
+        let r = analyse(&refs, &m, Some(&p), 7200, &closes, &[]).unwrap();
+        let row = |b: &str| r.beads.iter().find(|r| r.bead == b).unwrap();
+        // Closed in the tracker before its handoff: the tracker dates the close.
+        assert_eq!(row("a").closed_from, Some("bead-closed"));
+        assert_eq!(
+            row("a").closed,
+            Some(crate::model::parse_ts("2026-12-10T09:15:00Z").unwrap())
+        );
+        assert!(row("a").handed_off.is_some());
+        let lag = row("a").merge_lag.as_ref().unwrap();
+        assert_eq!(lag.kind, super::super::figure::Kind::Derived);
+        assert_eq!(lag.sources, ["merged-row", "bead-closed"]);
+        // Handed off, never closed: an estimate, and the lag says so.
+        assert_eq!(row("b").closed_from, Some("handoff"));
+        let lag = row("b").merge_lag.as_ref().unwrap();
+        assert_eq!(lag.kind, super::super::figure::Kind::Estimated);
+        assert_eq!(lag.sources, ["merged-row", "handoff"]);
+        // Neither a close, a handoff nor a release: no closure evidence at all.
+        assert_eq!(row("c").closed_from, None);
+        assert_eq!(row("c").closed, None);
+        assert!(row("c").merge_lag.is_none());
+    }
+
+    #[test]
+    fn a_declared_pause_is_taken_out_of_the_ready_interval() {
+        let p = plan();
+        let e = [
+            ev(
+                1,
+                "2026-12-10T09:00:00Z",
+                "x",
+                "acquired",
+                "a.rs",
+                Some("a"),
+                "wt/a",
+                "",
+            ),
+            ev(
+                2,
+                "2026-12-10T09:10:00Z",
+                "x",
+                "released",
+                "a.rs",
+                Some("a"),
+                "wt/a",
+                "",
+            ),
+            ev(
+                3,
+                "2026-12-10T10:10:00Z",
+                "y",
+                "acquired",
+                "b.rs",
+                Some("b"),
+                "wt/b",
+                "",
+            ),
+        ];
+        let refs: Vec<&Event> = e.iter().collect();
+        let t = |s| crate::model::parse_ts(s).unwrap();
+        // Ready at 09:10 (a's last release), first activity at 10:10: one hour,
+        // of which the orchestrator declared 30 minutes paused.
+        let pause = [(t("2026-12-10T09:30:00Z"), t("2026-12-10T10:00:00Z"))];
+        let r = analyse(&refs, &[], Some(&p), 7200, &BTreeMap::new(), &pause).unwrap();
+        let b = r.beads.iter().find(|b| b.bead == "b").unwrap();
+        assert_eq!(b.paused_secs, Some(1800));
+        assert_eq!(b.ready_to_first_activity_secs, Some(1800));
+        let fig = b.ready_to_first_observed_activity.as_ref().unwrap();
+        assert!(fig.sources.contains(&"context-row"));
+        assert!(fig
+            .limitations
+            .iter()
+            .any(|l| l.contains("not its dispatch")));
     }
 }

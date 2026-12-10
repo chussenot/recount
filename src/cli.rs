@@ -221,8 +221,13 @@ rather than refused.")]
 #[derive(Debug, Args)]
 pub struct FrictionArgs {
     /// Repository whose ledger, message store and session directories to read
-    #[arg(long, value_name = "PATH")]
-    pub repo: PathBuf,
+    #[arg(long, value_name = "PATH", required_unless_present = "compare")]
+    pub repo: Option<PathBuf>,
+
+    /// Compare two `recount friction --json` exports on a fixed list of metric
+    /// keys instead of reading a repository
+    #[arg(long, num_args = 2, value_names = ["A_JSON", "B_JSON"], conflicts_with = "repo")]
+    pub compare: Option<Vec<String>>,
 
     #[command(flatten)]
     pub window: WindowArgs,

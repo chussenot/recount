@@ -972,6 +972,7 @@ mod tests {
             ttl_secs: None,
             bead: None,
             worktree: None,
+            ..Default::default()
         }
     }
 

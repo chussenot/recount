@@ -41,7 +41,8 @@ pub struct Message {
     pub in_reply_to: Option<String>,
     /// The thread it was posted in. pact threads handoffs as `bead:<id>`.
     pub thread: Option<String>,
-    /// On a `handoff`: the bead whose closing produced it.
+    /// On a `handoff`: the bead it hands findings on from. A handoff is not a
+    /// close: it is optional and may come before, after or without `bd close`.
     pub handoff_from: Option<String>,
 }
 

@@ -129,6 +129,45 @@ ledger's worktrees are still alive.
   transcript was keyed, inferred or unattributed. Its own limits, a denial
   never observed and transcript detectors that read Claude Code only, are in
   [friction.md](friction.md#limitations).
+- **A close is observed only when bd recorded it.** bd writes
+  `.beads/interactions.jsonl` only with its audit trail on
+  (`BD_AUDIT_ENABLED=1` or `bd config set audit.enabled true`), and turning it
+  on afterwards recovers nothing. Without it every close is a handoff or a last
+  release, both estimates, and `friction`'s closure coverage says how many.
+- **No ledger can prove its own history is whole.** pact trims past 5000 lines
+  without a marker, so a versioned ledger is reported as `bounded-retention` and
+  an unversioned one as `completeness-unknown`; a trim is never claimed.
+- **Nothing records when an agent was dispatched or when it left.** The first
+  and last ledger rows bound what was observed; `friction` names the interval
+  from a bead being ready to its first row, and does not call it a dispatch
+  delay.
+- **Git sees commits, not work.** Uncommitted work is invisible; an amend or
+  rebase rewrites the hashes a ledger may have recorded, so commits are joined
+  on trailer, bead id and time instead; a cherry-pick appears twice; a squash
+  merge loses every per-agent trailer; a shallow clone or a pruned branch hides
+  history, which `git.shallow` and the figures' limitations say. A commit
+  without a trailer is unattributed, not guessed. Re-touches are candidates,
+  never rework.
+- **Tokens are what the transcript says.** One count per request id, subagents
+  apart, and nothing for an agent whose transcript is not on this machine. No
+  line carries a cost, and recount prices nothing. The one-count-per-id rule was
+  checked on Claude Code 2.1.319 to 2.1.341 ([format-notes.md](format-notes.md)
+  §12); other versions are read with it unchecked, and every token figure says
+  so, as it says when lines without an id or ids in two transcripts were met.
+- **`friction --compare` compares numbers, not tools.** Both exports carry
+  schema 1 whichever recount wrote them, so a delta can come from a newer
+  recount finding more (a new finding kind, a recorded wait replacing an
+  inferred one) rather than from the run. It does not check that the two
+  windows are alike, or that a figure has the same kind on both sides. A sum
+  with any unknown row is unknown, never a partial total.
+- **Per-bead outcomes are counts over inferences.** `plan.outcomes` counts
+  beads by outcome, and an outcome is only as firm as its inputs: a
+  `closed-unmerged` bead may be closed by its handoff (an estimate), and
+  `abandoned` reads an expired hold as giving up. Each bead's `outcome_why`
+  says which.
+- **A passing merge verification is only that.** A `verified` verdict says the
+  command given to `pact merge --verify` passed on the merged result. It is not
+  a statement about the work.
 
 ## See also
 

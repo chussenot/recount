@@ -367,6 +367,7 @@ Always exits 0. See [Exit codes](#exit-codes).
 ```text
 recount friction --repo <PATH> [--since <WHEN>] [--until <WHEN>] [--agent <NAME>]
                  [--category <CATEGORY>]... [--gap <DURATION>] [--timeline] [--json]
+recount friction --compare <A_JSON> <B_JSON> [--json]
 ```
 
 Where a pact execution lost time: waits, coordination overhead, tool failures,
@@ -387,16 +388,27 @@ input's absence costs, and what was found on real fleets.
   `rework`, `context`, `orchestration`.
 - `--gap <DURATION>`, default `2h`: the ledger silence that splits two runs, the
   silence that ends an active stretch of a transcript, and the fleet-wide pause
-  left out of a bead's dispatch delay. A committed ledger holds months of runs;
+  left out of the interval from a bead being ready to its first observed activity. A committed ledger holds months of runs;
   wall-clock time only means something inside one.
 - `--timeline` adds each run's chronology: agents' first and last rows and every
   finding, in time order.
+- `--compare <A_JSON> <B_JSON>` reads no repository: it puts two saved
+  `recount friction --json` exports side by side on a fixed list of metric keys
+  (runs, findings, plan beads, merges and outcomes, closure coverage, tokens,
+  summed lease and transcript time per agent) and prints `a`, `b` and `b − a`
+  for each. A value either export could not state stays `null`, and so does its
+  delta. A file that is not a friction export, or two exports of different
+  `schema`, is an error. The JSON is
+  `{ "command": "friction-compare", "schema": 1, "a", "b", "a_window",
+  "b_window", "metrics": [ { "key", "a": { "value", "kind"? }, "b": { … },
+  "delta" } ] }`; `kind` is present on figure-valued keys. Changing the key
+  list is a schema change.
 
 The digest has up to eight sections: `FLEET EXECUTION` (per run: wall-clock,
 agents, observed agent-time, peak concurrency, completion order, critical path),
 `WAVES AND BEADS` (only when a row names a bead or a plan was read: per wave
 start, span, gap and gates; the longest lease windows; how close times were dated;
-dispatch delay and merge lag; the bead critical path; never filtered by
+ready-to-first-activity intervals and merge lag; the bead critical path; never filtered by
 `--agent` or `--category`), `FRICTION SUMMARY` (per category: findings, occurrences, measured, estimated,
 and how many are of unknown duration), `TOP FINDINGS` (the ten strongest, with
 evidence lines), `PER AGENT`, `RECOMMENDATIONS FOR PACT AND THE FLEET`, the
@@ -614,6 +626,9 @@ non-empty.
   "gap_secs": 7200,
   "sources": { "events_path": "…", "events": 890, "events_in_window": 890,
                "event_parse_failures": 0,
+               "retention": { "state": "bounded-retention" | "completeness-unknown",
+                              "line_count": 890, "max_lines": 5000, "keep_lines": 4000,
+                              "note": "…" },
                "messages_path": "…", "messages_present": true, "messages_in_window": 369,
                "read_receipts": false,           // false: every read status is unknown
                "plan": "present" | "absent" | "unreadable: <reason>",
@@ -626,7 +641,14 @@ non-empty.
               "completion_order": [ "<name>", … ],
               "critical_path": { "status": "estimated" | "unavailable",
                                  "chain": [ "<last finisher>", "<holder it waited on>", … ],
-                                 "note": "…" } } ],
+                                 "note": "…" },
+              "verification": {                  // from `merged` rows (pact 0.18+)
+                  "merged_rows": <figure>,       // count; coverage: of merge-mutex acquires
+                  "verdicts": { "verified": 2, "reverted": 1 } | null,  // null: no merged row
+                  "verify_secs_total": <figure>,
+                  "merges": [ { "line": 12, "at": …, "verdict": "verified",
+                                "branches": [ "wt/x" ], "beads": [ "x-abc" ],
+                                "verify_secs": <n|null> } ] } } ],
   "plan": {                                      // null: no row names a bead and no plan was read
       "source": "plan.json" | "ledger",          // ledger: no readable plan, beads from rows alone
       "plan_at": <rfc3339|null>,
@@ -635,23 +657,38 @@ non-empty.
                    "agents": [ … ], "models": [ … ], "worktrees": [ … ], "rows": 4,
                    "start": <rfc3339|null>, "last_release": <rfc3339|null>,
                    "closed": <rfc3339|null>,
-                   "closed_from": "handoff" | "last-release" | null,
-                   "merged": <rfc3339|null>,     // the first merge
+                   "closed_from": "bead-closed" | "handoff" | "last-release" | null,
+                   "handed_off": <rfc3339|null>, // first handoff; not a close
+                   "added": <rfc3339|null>,      // `pact plan add` time
+                   "merged": <rfc3339|null>,     // the first landing
+                   "merged_from": "merged-row" | "mutex-note" | null,
+                   "verdict": <string|null>,     // a reverted bead has one and no `merged`
+                   "verify_secs": <n|null>,
                    "available": <rfc3339|null>,  // merged, else closed
                    "span_secs": <n|null>,        // start → closed: the lease window
                    "ready": <rfc3339|null>,      // null if a dependency never appears
-                   "dispatch_secs": <n|null>,    // start − ready − paused; negative: started early
-                   "paused_secs": <n|null>,      // fleet-wide silence ≥ --gap in between
-                   "merge_lag_secs": <n|null>,   // first merge − last release
-                   "merge_count": 1 } ],         // > 1: see `remerge`
+                   "ready_to_first_activity_secs": <n|null>,  // start − ready − paused; not a dispatch delay
+                   "ready_to_first_observed_activity": <figure|null>,
+                   "paused_secs": <n|null>,      // silence ≥ --gap, or a declared pause, in between
+                   "merge_lag_secs": <n|null>,   // first landing − close
+                   "merge_lag": <figure|null>,   // kind follows the closure source
+                   "merge_count": 1,             // > 1: see `remerge`
+                   "outcome": "verified-merged" | "merged-unverified" | "closed-unmerged"
+                            | "abandoned" | "open",
+                   "outcome_why": "…" } ],       // the record that decided it
       "waves": [ { "wave": 2, "planned": 2, "seen": 2, "gates": [ … ],
                    "start": <rfc3339|null>, "end": <rfc3339|null>, "span_secs": <n|null>,
                    "gap_after_secs": <n|null> } ],  // negative: the waves overlapped
       "unplanned": [ "p-x" ],                    // empty without a plan
       "merges": 6,
+      "outcomes": { "verified-merged": 3, "merged-unverified": 1, "closed-unmerged": 0,
+                    "abandoned": 1, "open": 2 },
       "critical_path": [ { "bead": "p-d", "start": <rfc3339|null>,
                            "available": <rfc3339|null> }, … ],  // last available first
       "critical_path_note": "estimated: …" },
+  "context": [ { "key": "fleet-state", "value": "paused", "from": …,
+                 "until": <rfc3339|null>, "line": 26 } ],   // from `context` rows
+  "context_in_force": { "fleet-state": "running" },
   "agents": [ { "agent": "…", "events": 31, "first": …, "last": …,
                 "span_secs": 3720, "lease_held_secs": 1800, "lease_blocked_secs": 960,
                 "refusals": 3, "mail_sent": 1, "mail_received": 2, "notices_received": 40,
@@ -659,7 +696,32 @@ non-empty.
                 "tool_secs": 540,                // null without an attributed transcript
                 "waiting_tool_secs": 0, "unattributed_secs": 3100,
                 "tool_calls": 412, "failed_tool_calls": 7, "compactions": 1,
+                "time": { "tool": <figure>, "waiting_in_tool": <figure>,
+                          "unattributed": <figure>,   // estimated
+                          "turn_wall": <figure> },    // from turn_duration; absent without a transcript
                 "findings": 4 } ],
+  "closure": { "tracker": "present" | "absent",  // .beads/interactions.jsonl
+               "coverage": <figure>,             // ratio: tracker closes / beads in the plan snapshot
+               "by_source": { "bead-closed": 2, "handoff": 0, "last-release": 2, "none": 3 },
+               "note": <string|null> },          // how to make bd record closes
+  "tokens": { "requests": <figure>, "output_tokens": <figure>,
+              "input_tokens": <figure>,          // input + cache read + cache creation
+              "by_model": { "<model>": { "requests", "input", "output", "cache_read",
+                                         "cache_creation" } },
+              "by_agent": { "<agent>": { … } },  // a subagent never in its parent
+              "conflicts": [ "<message id>" ], "cross_transcript_duplicates": 0,
+              "usage_without_id": 0, "synthetic": 1 } | null,  // null without transcripts
+  "git": { "note": <string|null>,                // why git said nothing, else null
+           "shallow": false,
+           "commits": <figure>, "trailer_coverage": <figure>, "attempt_coverage": <figure>,
+           "file_overlap": <figure>, "concurrent_overlap": <figure>,
+           "retouch_rate": <figure>,             // proxy: candidates, never rework
+           "overlaps": [ { "path", "attempts": [ "agent/bead" ], "concurrent": true } ],
+           "retouch_candidates": [ { "path", "earlier", "later", "at", "sha" } ] },
+  "attempts": [ { "agent", "bead", "start", "end",
+                  "commits": <n|null>,            // null without git
+                  "files_written": <n|null>, "test_runs": <n|null>,  // null without a transcript
+                  "longest_quiet_secs": <n|null>, "quiet_calls": <n|null> } ],
   "summary": [ { "category": "waiting", "findings": 19, "occurrences": 19,
                  "measured_secs": 5820, "estimated_secs": 0,
                  "duration_unknown": 6 } ],       // NOT counted as zero above
@@ -682,12 +744,20 @@ non-empty.
              | "environment" | "unattributed",
       "evidence": [ { "source": "ledger" | "messages" | "receipts" | "transcript" | "plan",
                       "file": <path, transcript only>, "line": <n>,
-                      "detail": "…" } ] } ],
+                      "detail": "…" } ],
+      "evidence_kind": "observed" | "derived" | "estimated" | "proxy",
+      "sources": [ "ledger", … ],               // from the figure vocabulary
+      "figures": { "holder_remaining": <figure> } } ],  // present on some kinds only
   "recommendations": [ { "kind": "notice-after-exit", "category": "coordination",
                          "cause": "pact_mechanism", "findings": 6, "occurrences": 267,
                          "agents": [ … ], "suggestion": "…" } ],
   "unknowable": [ "model reasoning time: …", … ] }
 ```
+
+A `<figure>` is `{ "value": <n|null>, "unit": "seconds" | "count" | "ratio",
+"kind": …, "sources": [ … ], "coverage": { "observed", "eligible",
+"population" } | null, "limitations": [ … ] }`; [friction.md](friction.md#figures-and-what-the-ledger-cannot-promise)
+defines it. `null` is unknown, never zero.
 
 Findings are ordered strongest first: confidence, then the longest measured or
 estimated duration, then the count. Evidence lists are capped at five entries per

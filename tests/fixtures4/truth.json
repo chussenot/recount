@@ -1,0 +1,83 @@
+{
+  "_about": "Written by hand from generate.sh's steps and the raw rows of pact-0.18/, never from recount's output. Lines are 1-based lines of pact-0.18/events.jsonl. Times are the rows' own. Sub-second lengths are compared within 1 s, because recount reports whole seconds in some places.",
+  "rows": 29,
+  "retention": "bounded-retention",
+  "merges": [
+    {"line": 12, "mutex_line": 11, "at": "2026-12-10T00:22:08.744462270Z", "verdict": "verified", "branch": "wt/fx-alp", "bead": "fx-alp", "verify_secs": 0.001, "landed": true},
+    {"line": 15, "mutex_line": 14, "at": "2026-12-10T00:22:08.772916231Z", "verdict": "verified", "branch": "wt/fx-del", "bead": "fx-eps", "verify_secs": 0.001, "landed": true,
+     "_note": "the mutex note says wt/fx-del, which by branch name is bead fx-del; the merged row says fx-eps, and the row decides"},
+    {"line": 20, "mutex_line": 19, "at": "2026-12-10T00:22:08.832243546Z", "verdict": "unverified", "branch": "wt/fx-gam", "bead": "fx-gam", "verify_secs": null, "landed": true},
+    {"line": 29, "mutex_line": 28, "at": "2026-12-10T00:22:41.901121155Z", "verdict": "reverted", "branch": "wt/fx-bet", "bead": "fx-bet", "verify_secs": 0.002, "landed": false}
+  ],
+  "verdict_counts": {"verified": 2, "unverified": 1, "reverted": 1},
+  "verify_secs_total": 0.004,
+  "verify_secs_observed": 3,
+  "holds": [
+    {"agent": "a1", "path": "src/alpha.rs", "open": 3, "end": 5, "ending": "released", "secs": 0.027},
+    {"agent": "b1", "path": "src/beta.rs", "open": 6, "end": 8, "ending": "released", "secs": 0.026},
+    {"agent": "e1", "path": "src/epsilon.rs", "open": 9, "end": 10, "ending": "released", "secs": 0.023},
+    {"agent": "g1", "path": "src/gamma.rs", "open": 17, "end": 18, "ending": "released", "secs": 0.024},
+    {"agent": "x1", "path": "README.md", "open": 22, "end": 23, "ending": "expired", "secs": 1,
+     "ended_at": "2026-12-10T00:22:09.840950991Z", "noticed_at": "2026-12-10T00:22:41.849107883Z",
+     "_note": "ends at its acquire plus its 1 s TTL; the expired row 32 s later is when a later `lease ls` noticed it"},
+    {"agent": "s1", "path": "docs/notes.md", "open": 24, "end": 25, "ending": "reclaimed", "displaced": "s1", "by": "orchestrator", "secs": 0.005},
+    {"agent": "merger", "path": ".pact/internal/merge-to-main", "open": 28, "end": null, "ending": null,
+     "_note": "a reverted merge keeps the mutex: no row ends this hold inside the ledger"}
+  ],
+  "refusals": [
+    {"line": 7, "agent": "g1", "path": "src/beta.rs", "holder": "b1", "holder_remaining_secs": 2700, "acquired_later": false}
+  ],
+  "plan": {
+    "beads": ["fx-add", "fx-alp", "fx-bet", "fx-del", "fx-eps", "fx-gam", "fx-gat"],
+    "gates": ["fx-gat"],
+    "addition": {"bead": "fx-add", "from": "fx-gat", "depends_on": ["fx-gam"], "at": "2026-12-10T00:22:08.836255495Z"},
+    "unplanned": []
+  },
+  "context": [
+    {"key": "commit-policy", "value": "per-bead", "from_line": 1, "until_line": null},
+    {"key": "fleet-state", "value": "running", "from_line": 2, "until_line": 26},
+    {"key": "fleet-state", "value": "paused", "from_line": 26, "until_line": 27},
+    {"key": "fleet-state", "value": "running", "from_line": 27, "until_line": null}
+  ],
+  "context_in_force": {"commit-policy": "per-bead", "fleet-state": "running"},
+  "closure": {
+    "fx-alp": {"closed_from": "bead-closed", "closed": "2026-12-10T00:22:08.700Z", "handed_off": "2026-12-10T00:22:08.706332432Z",
+               "_note": "closed in the tracker 6 ms before its handoff; the handoff is kept as handed_off and does not date the close"},
+    "fx-gam": {"closed_from": "bead-closed", "closed": "2026-12-10T00:22:08.810Z", "handed_off": null},
+    "fx-bet": {"closed_from": "last-release", "closed": "2026-12-10T00:22:08.670850706Z", "handed_off": null},
+    "fx-eps": {"closed_from": "last-release", "closed": "2026-12-10T00:22:08.699888386Z", "handed_off": null},
+    "fx-del": {"closed_from": null, "closed": null, "handed_off": null,
+               "_note": "its one row is an acquire whose lease expired: no release, no handoff, no tracker close"},
+    "fx-gat": {"closed_from": null, "closed": null, "handed_off": null},
+    "fx-add": {"closed_from": null, "closed": null, "handed_off": null}
+  },
+  "outcome": {
+    "_about": "hand-written: fx-alp landed verified; fx-eps landed verified through the wt/fx-del branch; fx-gam landed unverified; fx-bet's only merge was reverted; fx-del's one hold (x1 on README.md) expired with nothing landed or closed; fx-gat and fx-add have no rows",
+    "fx-alp": "verified-merged", "fx-eps": "verified-merged", "fx-gam": "merged-unverified",
+    "fx-bet": "abandoned", "fx-del": "abandoned", "fx-gat": "open", "fx-add": "open"
+  },
+  "closure_coverage": {"observed": 2, "eligible": 7, "by_source": {"bead-closed": 2, "handoff": 0, "last-release": 2, "none": 3}},
+  "merge_lag": {
+    "fx-alp": {"secs": 0.044, "kind": "derived", "sources": ["merged-row", "bead-closed"]},
+    "fx-gam": {"secs": 0.022, "kind": "derived", "sources": ["merged-row", "bead-closed"]},
+    "fx-eps": {"secs": 0.073, "kind": "estimated", "sources": ["merged-row", "last-release"]},
+    "fx-bet": {"secs": null, "_note": "reverted: never landed"}
+  },
+  "ready_to_first_observed_activity": {
+    "fx-gam": {"ready_line": 12, "first_activity_line": 17, "secs": 0.038}
+  },
+  "null": [
+    "merges[line=20].verify_secs",
+    "merge_lag.fx-bet",
+    "closure.fx-del", "closure.fx-gat", "closure.fx-add",
+    "holds[open=28].end",
+    "synthetic-0.10 refusal holder_remaining_secs",
+    "synthetic-0.10 verification"
+  ],
+  "synthetic-0.10": {
+    "_about": "three hand-written rows in the shape pact wrote before 0.11: no pact_version, no ttl_secs, no holder_remaining_secs, no merged row. Synthetic, labelled so.",
+    "retention": "completeness-unknown",
+    "refusal": {"line": 2, "holder": "old-a", "holder_remaining_secs": null},
+    "expiry": {"line": 3, "ended_at": "2026-12-10T09:50:00Z", "ending_kind": "estimated"}
+  }
+}

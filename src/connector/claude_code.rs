@@ -1378,6 +1378,15 @@ mod tests {
         }
         let mut files = candidates(&[root]);
         files.retain(|p| !is_journal(p));
+        // A transcript written in the last two minutes is still being appended
+        // (the session running this test is one), and the test reads each file
+        // twice: the two reads would disagree on a file that grew in between.
+        let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+        files.retain(|p| {
+            fs::metadata(p)
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t < settled)
+        });
         if files.is_empty() {
             return;
         }

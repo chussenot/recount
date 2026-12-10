@@ -98,8 +98,65 @@ pub struct Denial {
     pub decision: String,
 }
 
+/// One model request's token counts, as `message.usage` states them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_creation: u64,
+}
+
+impl Tokens {
+    fn of(u: &Value) -> Self {
+        let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+        Tokens {
+            input: n("input_tokens"),
+            output: n("output_tokens"),
+            cache_read: n("cache_read_input_tokens"),
+            cache_creation: n("cache_creation_input_tokens"),
+        }
+    }
+
+    pub fn add(&mut self, o: &Tokens) {
+        self.input += o.input;
+        self.output += o.output;
+        self.cache_read += o.cache_read;
+        self.cache_creation += o.cache_creation;
+    }
+}
+
+/// One model request (`message.id`). Claude Code writes a response's content
+/// blocks on several lines that repeat the same `usage` (docs/format-notes.md
+/// §12), so a request is counted once, from its first line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub id: String,
+    pub model: String,
+    pub ts: DateTime<Utc>,
+    pub line: usize,
+    pub tokens: Tokens,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Activity {
+    /// Model requests with `usage`, one per `message.id`, `<synthetic>` lines
+    /// (records Claude Code wrote itself, with zero usage) left out.
+    pub requests: Vec<Request>,
+    /// Ids whose lines disagree on `usage`: never seen in the corpus, reported
+    /// rather than resolved. The first line's counts are the ones kept.
+    pub usage_conflicts: Vec<String>,
+    /// Lines with `usage` and no `message.id`: cannot be deduplicated, so not
+    /// counted, and counted here.
+    pub usage_without_id: usize,
+    /// `<synthetic>` assistant lines seen.
+    pub synthetic: usize,
+    /// Counted requests whose `usage` lacks `input_tokens` or `output_tokens`:
+    /// the missing count reads as 0 in the totals, so the figure says so.
+    pub usage_incomplete: usize,
+    /// `turn_duration` lines: when each was written, and its `durationMs`, the
+    /// wall time of one user turn (docs/format-notes.md §12).
+    pub turns: Vec<(DateTime<Utc>, u64)>,
     pub calls: Vec<ToolCall>,
     pub compactions: Vec<Compaction>,
     pub denials: Vec<Denial>,
@@ -137,6 +194,7 @@ pub fn read(path: &Path) -> Activity {
     let mut raw = Vec::new();
     let mut number = 0usize;
     let mut open: HashMap<String, usize> = HashMap::new();
+    let mut by_id: HashMap<String, usize> = HashMap::new();
 
     loop {
         match read_capped(&mut reader, &mut raw) {
@@ -197,7 +255,48 @@ pub fn read(path: &Path) -> Activity {
                         .map(str::to_string),
                 });
             }
+            Some("system")
+                if obj.get("subtype").and_then(Value::as_str) == Some("turn_duration") =>
+            {
+                if let Some(ms) = obj.get("durationMs").and_then(Value::as_u64) {
+                    out.turns.push((ts, ms));
+                }
+            }
             Some("assistant") | Some("user") => {
+                let msg = obj.get("message");
+                if let Some(u) = msg.and_then(|m| m.get("usage")) {
+                    let model = msg
+                        .and_then(|m| m.get("model"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    let tokens = Tokens::of(u);
+                    let incomplete =
+                        u.get("input_tokens").is_none() || u.get("output_tokens").is_none();
+                    match msg.and_then(|m| m.get("id")).and_then(Value::as_str) {
+                        _ if model == "<synthetic>" => out.synthetic += 1,
+                        None => out.usage_without_id += 1,
+                        Some(id) => match by_id.get(id) {
+                            Some(&i) => {
+                                if out.requests[i].tokens != tokens
+                                    && !out.usage_conflicts.iter().any(|c| c == id)
+                                {
+                                    out.usage_conflicts.push(id.to_string());
+                                }
+                            }
+                            None => {
+                                out.usage_incomplete += usize::from(incomplete);
+                                by_id.insert(id.to_string(), out.requests.len());
+                                out.requests.push(Request {
+                                    id: id.to_string(),
+                                    model: model.to_string(),
+                                    ts,
+                                    line: number,
+                                    tokens,
+                                });
+                            }
+                        },
+                    }
+                }
                 let Some(Value::Array(blocks)) = obj.get("message").and_then(|m| m.get("content"))
                 else {
                     continue;
@@ -357,5 +456,44 @@ mod tests {
     #[test]
     fn an_unreadable_file_is_empty_activity() {
         assert_eq!(read(Path::new("/nonexistent/x.jsonl")), Activity::default());
+    }
+
+    #[test]
+    fn a_request_split_over_lines_counts_once_and_synthetic_lines_not_at_all() {
+        let a = read(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures4/usage/session.jsonl"),
+        );
+        assert_eq!(
+            a.requests.len(),
+            2,
+            "msg_fixture_a on three lines is one request"
+        );
+        assert_eq!(a.requests[0].tokens.output, 340);
+        assert_eq!(
+            a.requests[1].tokens.output, 51,
+            "no iterations: still a request"
+        );
+        assert_eq!(a.synthetic, 1);
+        assert!(a.usage_conflicts.is_empty());
+        assert_eq!(a.usage_without_id, 0);
+        assert_eq!(a.turns.len(), 1);
+        assert_eq!(a.turns[0].1, 31014);
+    }
+
+    #[test]
+    fn a_conflict_is_reported_and_the_first_line_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let line = |out: u64| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"2026-12-10T10:00:00Z","message":{{"id":"m1","model":"x","usage":{{"output_tokens":{out}}}}}}}"#
+            )
+        };
+        std::fs::write(&p, format!("{}\n{}\n", line(5), line(9))).unwrap();
+        let a = read(&p);
+        assert_eq!(a.requests.len(), 1);
+        assert_eq!(a.requests[0].tokens.output, 5);
+        assert_eq!(a.usage_conflicts, ["m1"]);
     }
 }

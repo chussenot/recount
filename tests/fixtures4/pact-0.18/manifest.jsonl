@@ -1,0 +1,6 @@
+{"id":"fx-alp","wave":1,"files":["src/alpha.rs"],"depends_on":[]}
+{"id":"fx-bet","wave":1,"files":["src/beta.rs"],"depends_on":[]}
+{"id":"fx-del","wave":1,"files":["src/delta.rs"],"depends_on":[]}
+{"id":"fx-eps","wave":1,"files":["src/epsilon.rs"],"depends_on":[]}
+{"id":"fx-gat","wave":2,"gate":true,"files":["docs/review.md"],"depends_on":["fx-alp","fx-bet"]}
+{"id":"fx-gam","wave":2,"files":["src/gamma.rs"],"depends_on":["fx-alp"]}

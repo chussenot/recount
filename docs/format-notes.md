@@ -1264,3 +1264,61 @@ For the comparison bead, with the caveats that make it honest:
   corpus, plus every pruned transcript — records no model. There is nothing to
   compare and that is not a finding, not a warning and above all not an error.
   Absence of testimony is not testimony of absence (§0.0).
+
+## 12. `usage`: what one record counts
+
+Measured 2026-12-10, before any reader exists (Phase 0 writes none). Corpus:
+three top-level sessions that spawned subagents, one each from Claude Code
+2.1.322, 2.1.332 and 2.1.339 (the most recent session with subagents in each
+version on this machine), plus their 263 subagent files: 2,487 top-level and
+8,362 subagent assistant lines, 10,849 of them carrying `usage`. The counting
+script reads values only and prints counts; it is not committed because it
+walks `~/.claude/projects`. A shape fixture, hand-written and labelled
+synthetic, is in `tests/fixtures4/usage/`.
+
+Fields seen on `message.usage`: `input_tokens`, `output_tokens`,
+`cache_read_input_tokens`, `cache_creation_input_tokens`, `cache_creation`
+(`ephemeral_5m_input_tokens`, `ephemeral_1h_input_tokens`), `iterations`,
+`service_tier`, and on some lines `server_tool_use`, `speed`, `inference_geo`
+and `output_tokens_details.thinking_tokens`. No line carries a cost.
+
+1. **Repeated values on one `message.id` are copies, neither snapshots nor
+   increments.** 5,937 distinct ids; 3,806 of them span two or more lines (8,718
+   lines between them), one line per content block of one response. In all
+   3,806 the four token counts are identical on every line. Identical copies
+   cannot say whether the value is cumulative; they say it is per response and
+   repeated.
+2. **Authoritative record:** any one line per id — they agree. Count each id
+   once; summing lines over-counts by the number of content blocks.
+3. **Conflicts:** 0 of 3,806. A Phase 1 reader must still detect one, report
+   the id, and not pick a side silently.
+4. **Records without a `message.id`:** 0 usage-carrying lines lacked one in
+   this corpus. `<synthetic>` lines (§11.2) carry an id and zero usage; they
+   are not model requests and add nothing.
+5. **A subagent's tokens are not in its parent's usage.** Of 1,318 top-level
+   and 4,619 subagent request ids, 0 appear in both. The parent's tool result
+   for a subagent carries `totalTokens` and `usage` in 1 of 263 results; the
+   other 262 carry no token field. Keep parent and subagent totals separate;
+   the one result that reports a total is not enough to reconcile them.
+6. **`turn_duration`** (307 lines, all with `durationMs` and `messageCount`) is
+   the wall time of one user turn: `durationMs` minus (the line's own time −
+   the last string user prompt's time) is 7 ms at p10, 14 ms at the median and
+   100 ms at p90. It covers the whole turn, tools and subagents included, not
+   model time.
+7. **Scope: one model request**, keyed by `message.id`. `iterations` has
+   exactly one entry on 10,848 lines and is absent on 1; nothing here shows a
+   request with several iterations.
+
+**Widened, same day:** every transcript on this machine touched in the last 60
+days — 82 top-level and 323 subagent files, 18 harness versions from 2.1.319 to
+2.1.341, 28,178 usage-carrying lines, 14,618 request ids, 9,928 of them on
+several lines. Conflicts: 0. Lines without an id: 0. `iterations` with more
+than one entry: 0. Questions 1–4 hold; question 5 rests on the three sessions
+above. Phase 1 counts each request id once, keeps subagents apart, and reports
+a conflict if one ever appears instead of choosing a side.
+
+**Still open:** what the figures mean when `iterations` has more than one entry
+(never seen); versions before 2.1.319 (pruned from this machine); and an
+OpenTelemetry cross-check, skipped — capturing Claude Code's own export needs a
+fresh harness session run with a console or file exporter, which this study did
+not run.

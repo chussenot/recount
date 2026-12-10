@@ -1,0 +1,5 @@
+{"kind":"field_change","created_at":"2026-12-10T00:22:08.600000000Z","issue_id":"fx-bet","extra":{"field":"status","new_value":"in_progress","old_value":"open"}}
+{"kind":"field_change","created_at":"2026-12-10T00:22:08.700000000Z","issue_id":"fx-alp","extra":{"field":"status","new_value":"closed","old_value":"in_progress"}}
+{"kind":"field_change","created_at":"2026-12-10T00:22:08.810000000Z","issue_id":"fx-gam","extra":{"field":"status","new_value":"closed","old_value":"in_progress"}}
+{"kind":"field_change","created_at": this line is malformed on purpose
+{"kind":"comment","created_at":"2026-12-10T00:22:08.900000000Z","issue_id":"fx-eps","extra":{"text":"not a status change"}}
