@@ -336,6 +336,14 @@ pub fn analyse(
         }
     }
     by_note.extend(open.into_values().filter(|(_, seen)| !seen).map(|(a, _)| a));
+    // Once a pact writes `merged` rows on a mutex (0.18+), an attempt that
+    // left none did not land: git aborted it, on a conflict say. Only the
+    // attempts before the first such row are read by their note.
+    by_note.retain(|a| {
+        !rows
+            .iter()
+            .any(|m| m.path == a.path && (m.at, m.line) <= (a.at, a.line))
+    });
     by_note.sort_by_key(|e| e.line);
     let mut merged_into: Vec<(String, &Event, &'static str)> = Vec::new();
     for e in &rows {
@@ -1385,6 +1393,48 @@ mod tests {
         let remerge: Vec<&Finding> = f.iter().filter(|f| f.kind == "remerge").collect();
         assert_eq!(remerge.len(), 1);
         assert_eq!(remerge[0].attribution, "bead b");
+    }
+
+    #[test]
+    fn a_merge_git_aborted_is_not_a_landing_once_pact_writes_merged_rows() {
+        // Fleet run 2026-12-10-p2fleet: b's first attempt conflicted and was
+        // aborted (mutex taken and given back, no merged row); the retry landed.
+        let p = plan();
+        let m = ".pact/internal/merge-to-main";
+        let merged = |line, at: &str, bead: &str| Event {
+            verdict: Some("verified".into()),
+            merged: vec![crate::pact_events::MergedBranch {
+                branch: format!("wt/{bead}"),
+                bead: Some(bead.into()),
+            }],
+            ..ev(line, at, "o", "merged", m, None, "main", "")
+        };
+        let attempt = |line, at: &str, bead: &str| {
+            ev(
+                line,
+                at,
+                "o",
+                "acquired",
+                m,
+                None,
+                "main",
+                &format!("merging wt/{bead} into main"),
+            )
+        };
+        let e = [
+            attempt(1, "2026-12-10T17:05:00Z", "a"),
+            merged(2, "2026-12-10T17:05:30Z", "a"),
+            attempt(3, "2026-12-10T17:06:20Z", "b"),
+            attempt(4, "2026-12-10T17:06:40Z", "b"),
+            merged(5, "2026-12-10T17:07:14Z", "b"),
+        ];
+        let refs: Vec<&Event> = e.iter().collect();
+        let r = analyse(&refs, &[], Some(&p), 7200, &BTreeMap::new(), &[]).unwrap();
+        let b = r.beads.iter().find(|x| x.bead == "b").unwrap();
+        assert_eq!(b.merge_count, 1);
+        assert_eq!(b.outcome, "verified-merged", "{}", b.outcome_why);
+        let f = findings(Some(&r), &refs);
+        assert!(!f.iter().any(|f| f.kind == "remerge"), "{f:?}");
     }
 
     #[test]
