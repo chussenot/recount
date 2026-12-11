@@ -2,6 +2,18 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## 0.8.0 - 2026-12-11
+#### Features
+- (**experiment**) compare runs grouped by arm on a metric named in advance - (07c294b) - Clement Hussenot
+- (**friction**) recommendations carry their evidence, a level and a policy key - (d88e1ae) - Clement Hussenot
+- (**friction**) a run's time to its last verified merge, and compare reads it - (831b4c6) - Clement Hussenot
+#### Bug Fixes
+- (**friction**) peak concurrency counts work paths, not the merge mutex - (ec2cce7) - Clement Hussenot
+#### Miscellaneous Chores
+- (**pact**) coordination log - (92a7cee) - Clement Hussenot
+
+- - -
+
 ## 0.7.0 - 2026-12-11
 #### Features
 - (**friction**) split runs at pact run ids; plan-edges critical path with work/wait accounting - (7dcdc58) - Clement Hussenot
