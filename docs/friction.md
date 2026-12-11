@@ -689,7 +689,14 @@ five levels: L0 an observation, L1 the same pattern in at least 3 runs, L2 a
 hypothesis with a named mechanism and a predicted change, L3 in-run evidence
 for that mechanism, and L4 a validated improvement: a comparison across runs
 with the metric named in advance, at least 5 runs per arm, and no guardrail
-worse. `recount friction` never states L4. Only
+worse. Each entry of `recommendations` carries its level, `L0` or `L1`, with
+the base rate behind it (`runs_with` of `runs`) and the positions of its
+findings (`evidence`). Where a finding kind bears on a policy, `policy` names
+the key a trial would set and the value in force: `policy.concurrency-cap` for
+lease waits and retry storms, `policy.dispatch-max` for a late first activity,
+`policy.merge-lag-max` for merge lag, and `null` for every other kind. It
+proposes no value: choosing one is the hypothesis a person writes, which is
+what makes a recommendation L2. `recount friction` never states L4. Only
 [`recount experiment`](cli.md#recount-experiment) can, over runs somebody set up
 as arms, and it says why whenever it does not.
 

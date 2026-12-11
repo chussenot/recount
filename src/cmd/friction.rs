@@ -217,6 +217,39 @@ struct Recommendation {
     occurrences: usize,
     agents: Vec<String>,
     suggestion: String,
+    /// Positions in this report's `findings` array of the findings behind it.
+    evidence: Vec<usize>,
+    /// Runs in the window that show this kind, out of all its runs: the base
+    /// rate the level rests on.
+    runs_with: usize,
+    runs: usize,
+    /// `L0`, an observation, or `L1`, the same kind in three runs or more.
+    /// recount states no higher level here: L2 needs a prediction a person
+    /// writes, and L4 a comparison (`recount experiment`).
+    level: &'static str,
+    /// The `policy.*` key a trial of this recommendation would set, with the
+    /// value in force; `null` when no policy key applies to this kind. A
+    /// hypothesis to try, never a default.
+    policy: Option<PolicyTrial>,
+}
+
+#[derive(Debug, Serialize)]
+struct PolicyTrial {
+    key: &'static str,
+    /// The value in force in the window; `null` when the key was never set.
+    in_force: Option<String>,
+    /// `set` when nothing is in force, else `lower`.
+    change: &'static str,
+}
+
+/// The policy key a finding kind bears on, where one does.
+fn policy_key(kind: &str) -> Option<&'static str> {
+    match kind {
+        "lease-wait" | "retry-storm" => Some("policy.concurrency-cap"),
+        "ready-to-first-activity" => Some("policy.dispatch-max"),
+        "merge-lag" => Some("policy.merge-lag-max"),
+        _ => None,
+    }
 }
 
 const UNKNOWABLE: &[&str] = &[
@@ -469,7 +502,7 @@ pub(crate) fn analyse(
             transcripts_unattributed: unattributed,
         },
         summary: summarise(&findings),
-        recommendations: recommend(&findings),
+        recommendations: recommend(&findings, &runs, &friction::context_in_force(&context)),
         runs,
         plan: plan_report,
         context_in_force: friction::context_in_force(&context),
@@ -649,10 +682,31 @@ fn summarise(findings: &[Finding]) -> Vec<CategorySummary> {
     by.into_values().collect()
 }
 
-fn recommend(findings: &[Finding]) -> Vec<Recommendation> {
+fn recommend(
+    findings: &[Finding],
+    runs: &[friction::Run],
+    in_force: &BTreeMap<String, String>,
+) -> Vec<Recommendation> {
     let mut by: BTreeMap<&'static str, Recommendation> = BTreeMap::new();
-    for f in findings {
+    let mut seen_in: BTreeMap<&'static str, std::collections::BTreeSet<usize>> = BTreeMap::new();
+    for (i, f) in findings.iter().enumerate() {
+        if let Some(run) = runs.iter().find(|r| r.start <= f.start && f.start <= r.end) {
+            seen_in.entry(f.kind).or_default().insert(run.index);
+        }
         let r = by.entry(f.kind).or_insert(Recommendation {
+            evidence: Vec::new(),
+            runs_with: 0,
+            runs: runs.len(),
+            level: "L0",
+            policy: policy_key(f.kind).map(|key| PolicyTrial {
+                key,
+                in_force: in_force.get(key).cloned(),
+                change: if in_force.contains_key(key) {
+                    "lower"
+                } else {
+                    "set"
+                },
+            }),
             kind: f.kind,
             category: f.category,
             cause: f.cause,
@@ -663,10 +717,17 @@ fn recommend(findings: &[Finding]) -> Vec<Recommendation> {
         });
         r.findings += 1;
         r.occurrences += f.count;
+        r.evidence.push(i);
         if let Some(a) = &f.agent {
             if !r.agents.contains(a) {
                 r.agents.push(a.clone());
             }
+        }
+    }
+    for r in by.values_mut() {
+        r.runs_with = seen_in.get(r.kind).map_or(0, |s| s.len());
+        if r.runs_with >= 3 {
+            r.level = "L1";
         }
     }
     let mut v: Vec<Recommendation> = by.into_values().collect();
@@ -1174,13 +1235,25 @@ fn digest(r: &Report, timeline: bool, w: &mut dyn Write) -> io::Result<()> {
         for rec in &r.recommendations {
             writeln!(
                 w,
-                "  - {} ({} occurrence(s) in {} finding(s); cause: {}): {}",
+                "  - {} ({} occurrence(s) in {} finding(s); cause: {}; {}, in {} of {} run(s)): {}",
                 rec.kind,
                 rec.occurrences,
                 rec.findings,
                 rec.cause.label(),
+                rec.level,
+                rec.runs_with,
+                rec.runs,
                 rec.suggestion
             )?;
+            if let Some(p) = &rec.policy {
+                writeln!(
+                    w,
+                    "      a trial would {} {} (in force: {}); a hypothesis, not a default",
+                    p.change,
+                    p.key,
+                    p.in_force.as_deref().unwrap_or("not set")
+                )?;
+            }
         }
     }
 

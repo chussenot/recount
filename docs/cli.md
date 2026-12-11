@@ -834,7 +834,12 @@ non-empty.
       "figures": { "holder_remaining": <figure> } } ],  // present on some kinds only
   "recommendations": [ { "kind": "notice-after-exit", "category": "coordination",
                          "cause": "pact_mechanism", "findings": 6, "occurrences": 267,
-                         "agents": [ … ], "suggestion": "…" } ],
+                         "agents": [ … ], "suggestion": "…",
+                         "evidence": [ 0, 4, … ],        // positions in `findings`
+                         "runs_with": 2, "runs": 5,      // runs showing this kind, of the window's
+                         "level": "L0",                  // or "L1": the kind in three runs or more
+                         "policy": { "key": "policy.concurrency-cap", "in_force": "4" | null,
+                                     "change": "set" | "lower" } | null } ],
   "unknowable": [ "model reasoning time: …", … ] }
 ```
 

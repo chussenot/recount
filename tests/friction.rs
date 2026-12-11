@@ -220,6 +220,37 @@ fn a_dependency_wait_is_measured_once_and_the_late_read_is_measured() {
 }
 
 /// 2 and 3: a message to an agent that had finished, and status pings.
+/// recount-e16.3: a recommendation points at its findings, states a level
+/// with the base rate behind it, and names a policy key only where one applies.
+#[test]
+fn recommendations_carry_their_evidence_level_and_policy_key() {
+    let doc = friction(&fleet(), &[]);
+    let all = doc["findings"].as_array().unwrap();
+    let recs = doc["recommendations"].as_array().unwrap();
+    assert!(!recs.is_empty());
+    for r in recs {
+        let positions = r["evidence"].as_array().unwrap();
+        assert_eq!(positions.len() as u64, r["findings"].as_u64().unwrap());
+        for p in positions {
+            assert_eq!(all[p.as_u64().unwrap() as usize]["kind"], r["kind"]);
+        }
+        let with = r["runs_with"].as_u64().unwrap();
+        assert!(with <= r["runs"].as_u64().unwrap());
+        assert_eq!(r["level"], if with >= 3 { "L1" } else { "L0" });
+        assert!(
+            r.get("policy").is_some(),
+            "{}: policy is stated, even as null",
+            r["kind"]
+        );
+    }
+    let wait = recs.iter().find(|r| r["kind"] == "lease-wait").unwrap();
+    assert_eq!(wait["policy"]["key"], "policy.concurrency-cap");
+    assert_eq!(wait["policy"]["in_force"], Value::Null);
+    assert_eq!(wait["policy"]["change"], "set");
+    let ping = recs.iter().find(|r| r["policy"].is_null()).unwrap();
+    assert!(ping["kind"] != "lease-wait");
+}
+
 #[test]
 fn mail_after_exit_is_confirmed_by_the_receipt_and_pings_are_only_possible() {
     let doc = friction(&fleet(), &[]);
