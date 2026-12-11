@@ -307,7 +307,9 @@ schematic:
 - a positive `line`, or any `*_line` (`incoming_line`, `opened_line` and
   `since_line` first), is taken as a ledger line, which is
   how a finding reaches the whole attribution chain and, with it, the **keyed
-  tier** — see [join.md](join.md).
+  tier** — see [join.md](join.md). A finding with no such field that names its
+  rows in an array (`lines`, or any `*_lines`, as retry-storm's elements do)
+  gives the first of those rows written by the finding's own agent.
 
 A check pact adds tomorrow is testified without a change to recount. A bare
 JSON array is read as a findings list too, which is what `jq '.stale_holds'`

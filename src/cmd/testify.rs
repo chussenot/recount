@@ -230,7 +230,16 @@ fn annotate(
             out.push(Testimony::passed_through(raw));
             continue;
         };
-        let event = raw.event_line().and_then(|n| ledger?.line(n).ok());
+        // A scalar line names the row; failing that, a finding that names its
+        // rows in an array (retry-storm's `lines`) gives its agent's first one.
+        let line = raw.event_line().or_else(|| {
+            raw.named_lines().into_iter().find(|n| {
+                ledger
+                    .and_then(|l| l.line(*n).ok())
+                    .is_some_and(|e| e.agent == agent)
+            })
+        });
+        let event = line.and_then(|n| ledger?.line(n).ok());
         let bead = event.and_then(bead);
         // Asked only of a session-only row — see `Query::session_agents`.
         let session_agents = match (ledger, event) {
@@ -252,7 +261,7 @@ fn annotate(
             session_agents: &session_agents,
         };
         let window = TimeWindow::around(ts, args.window);
-        let t = match join::resolve(&query, worktrees, sessions, turns) {
+        let mut t = match join::resolve(&query, worktrees, sessions, turns) {
             Ok(m) if m.confident() => {
                 testified += 1;
                 Testimony::matched(&raw, &agent, ts, &window, m)
@@ -289,6 +298,7 @@ fn annotate(
                 Testimony::refused(&raw, &agent, ts, &window, r.reason(), r.detail())
             }
         };
+        t.event_line = line;
         out.push(t);
     }
 
@@ -341,6 +351,21 @@ impl Raw {
                 .map(|d| d.with_timezone(&Utc))
         })?;
         Some((agent, ts))
+    }
+
+    /// The ledger lines a finding names in an array: `lines`, or any `*_lines`
+    /// key, in the order given. Retry-storm findings carry no scalar line and
+    /// no chain of their own; their rows carry both.
+    fn named_lines(&self) -> Vec<usize> {
+        let Some(o) = self.object() else {
+            return Vec::new();
+        };
+        o.iter()
+            .filter(|(k, _)| *k == "lines" || k.ends_with("_lines"))
+            .filter_map(|(_, v)| v.as_array())
+            .flatten()
+            .filter_map(|v| usize::try_from(v.as_u64()?).ok().filter(|n| *n > 0))
+            .collect()
     }
 
     fn event_line(&self) -> Option<usize> {
@@ -1348,6 +1373,58 @@ mod tests {
             "no keyed transcript"
         );
         assert_eq!(r.exit_code(), EXIT_NO_MATCH);
+    }
+
+    /// recount-a7a: a retry storm names its rows in a `lines` array and carries
+    /// no chain of its own. testify takes the first row the finding's own agent
+    /// wrote and runs the keyed tier on its chain, instead of reporting a
+    /// finding with no chain and no worktree.
+    #[test]
+    fn a_finding_naming_its_rows_in_an_array_reads_its_agents_first_row() {
+        let row = |line, agent: &str| Event {
+            line,
+            at: ts(NOON),
+            agent: agent.into(),
+            invoked_from: Some("skeleton".into()),
+            harness: Some("claude-code".into()),
+            harness_session: Some("cd7c75eb-c39f-4be4-92ae-29efda5d7d69".into()),
+            harness_subagent: Some("a18a1d576ceef7599".into()),
+            worktree: Some("skeleton".into()),
+            kind: Some("refused".into()),
+            ..Default::default()
+        };
+        let ledger = Events {
+            events: vec![row(40, "holder"), row(41, "skeleton"), row(42, "skeleton")],
+            parse_failures: 0,
+            line_count: 42,
+        };
+        let doc = json!({ "retry_storms": [ {
+            "agent": "skeleton", "refusals": 2,
+            "first_refusal_at": NOON, "last_refusal_at": "2026-03-01T12:05:00Z",
+            "lines": [40, 41, 42]
+        } ] });
+        let r = annotate(
+            &args(),
+            &doc,
+            "stdin".to_string(),
+            Path::new("/repo"),
+            &fleet(),
+            &[PathBuf::from("/dir")],
+            &[skeleton_session()],
+            Some(&ledger),
+            &|_| Vec::new(),
+        );
+        let t = &r.findings[0];
+        assert_eq!(
+            t.event_line,
+            Some(41),
+            "the agent's own first row, not the holder's"
+        );
+        assert_eq!(t.refusal.as_ref().unwrap().reason, "no keyed transcript");
+
+        // Without the ledger there is no row to read: the old answer, honestly.
+        let r = run_over(&doc, &[], Vec::new());
+        assert_eq!(r.findings[0].event_line, None);
     }
 
     /// Findings from several checks in one document all come out, each labelled
