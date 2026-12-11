@@ -275,6 +275,15 @@ once. The two are reported side by side and never added. An `expired` row is
 written by the sweeper on the holder's behalf, so it bounds the run but is not
 the holder's activity.
 
+**Time to the last verified merge** (`runs[].verification.time_to_last_verified_merge`)
+is a run's makespan: from its first row to its last `merged` row whose verdict
+is `verified`. It is derived from the ledger, its coverage is the verified
+merges out of all merged rows, and it is `null` when the run has no verified
+merge. It starts at the run's first row, which can be a context row written just
+before the first spawn. `--compare` lists it as
+`run.time_to_last_verified_merge` when each export holds exactly one run, and
+as unknown otherwise.
+
 **Peak concurrency** is the most agents whose activity on work paths overlaps at
 one instant. Rows with no path (context) and rows on a `.pact/internal/` key
 (the merge mutex) do not count: an orchestrator that only coordinates spans the

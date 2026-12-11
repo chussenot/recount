@@ -446,6 +446,7 @@ fn compare_reads_two_exports_on_a_pinned_key_list() {
         keys,
         [
             "runs",
+            "run.time_to_last_verified_merge",
             "findings",
             "plan.beads",
             "plan.merges",
@@ -557,7 +558,7 @@ fn two_runs_of_one_plan_compare_with_every_number_carrying_its_evidence() {
     assert_eq!(run.code, 0, "stderr:\n{}", run.stderr);
     let c: Value = serde_json::from_str(&run.stdout).unwrap();
     let metrics = c["metrics"].as_array().unwrap();
-    assert_eq!(metrics.len(), 19, "the pinned key list");
+    assert_eq!(metrics.len(), 20, "the pinned key list");
     for m in metrics {
         for s in [&m["a"], &m["b"]] {
             assert!(s.get("coverage").is_some(), "{}: coverage key", m["key"]);

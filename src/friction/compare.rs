@@ -37,6 +37,9 @@ enum How {
     Beads,
     /// A plain count of ledger rows at this pointer.
     LedgerCount(&'static str),
+    /// A figure at this pointer under the export's only run. An export with
+    /// several runs has no single value for it: unknown.
+    OneRun(&'static str),
     /// Σ of one field over the agent rows; `null` if any row's is. The second
     /// field says which input it is built from.
     AgentSum(&'static str, Input),
@@ -53,6 +56,10 @@ enum Input {
 /// The fixed key list, in output order.
 const METRICS: &[(&str, How)] = &[
     ("runs", How::Len("/runs")),
+    (
+        "run.time_to_last_verified_merge",
+        How::OneRun("/verification/time_to_last_verified_merge"),
+    ),
     ("findings", How::Findings),
     ("plan.beads", How::Beads),
     ("plan.merges", How::LedgerCount("/plan/merges")),
@@ -209,6 +216,18 @@ fn side(doc: &Value, how: &How) -> Side {
                 coverage: None,
             },
         },
+        How::OneRun(p) => {
+            let runs = doc.pointer("/runs").and_then(Value::as_array);
+            match runs.filter(|r| r.len() == 1).and_then(|r| r[0].pointer(p)) {
+                Some(f) if f.is_object() => figure(f),
+                _ => Side {
+                    value: None,
+                    kind: None,
+                    sources: Vec::new(),
+                    coverage: None,
+                },
+            }
+        }
         How::Len(p) => plain(
             doc.pointer(p)
                 .and_then(Value::as_array)
@@ -367,7 +386,10 @@ fn compare_docs(a_path: &str, a: &Value, b_path: &str, b: &Value) -> Comparison 
             let (sa, sb) = (side(a, how), side(b, how));
             Row {
                 key,
-                delta: sa.value.zip(sb.value).map(|(x, y)| y - x),
+                delta: sa
+                    .value
+                    .zip(sb.value)
+                    .map(|(x, y)| ((y - x) * 1000.0).round() / 1000.0),
                 caution: caution(&sa, &sb),
                 a: sa,
                 b: sb,
@@ -535,6 +557,31 @@ mod tests {
             "no token report: unknown"
         );
         assert_eq!(row("tokens.output").delta, None);
+    }
+
+    /// recount-e16.1: the makespan is one run's figure. An export holding
+    /// several runs has no single value for it, so it is unknown.
+    #[test]
+    fn the_makespan_is_read_from_an_export_with_exactly_one_run() {
+        let run = |secs: f64| {
+            json!({"verification": {"time_to_last_verified_merge": {
+                "value": secs, "unit": "seconds", "kind": "derived",
+                "sources": ["ledger", "merged-row"],
+                "coverage": {"observed": 15, "eligible": 15, "population": "merged rows in the run"},
+            }}})
+        };
+        let a = json!({"runs": [run(158.5)]});
+        let b = json!({"runs": [run(193.0), run(10.0)]});
+        let c = compare_docs("a", &a, "b", &b);
+        let row = c
+            .metrics
+            .iter()
+            .find(|r| r.key == "run.time_to_last_verified_merge")
+            .expect("row");
+        assert_eq!(row.a.value, Some(158.5));
+        assert_eq!(row.a.kind.as_deref(), Some("derived"));
+        assert_eq!(row.b.value, None);
+        assert_eq!(row.delta, None);
     }
 
     #[test]

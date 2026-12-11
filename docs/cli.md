@@ -671,6 +671,7 @@ non-empty.
                   "merged_rows": <figure>,       // count; coverage: of merge-mutex acquires
                   "verdicts": { "verified": 2, "reverted": 1 } | null,  // null: no merged row
                   "verify_secs_total": <figure>,
+                  "time_to_last_verified_merge": <figure>,   // first row → last verified merge
                   "merges": [ { "line": 12, "at": …, "verdict": "verified",
                                 "branches": [ "wt/x" ], "beads": [ "x-abc" ],
                                 "verify_secs": <n|null> } ] } } ],

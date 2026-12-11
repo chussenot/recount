@@ -463,6 +463,9 @@ pub struct Verification {
     pub verdicts: Option<BTreeMap<String, usize>>,
     /// Σ `verify_secs` over the rows that carry it.
     pub verify_secs_total: figure::Figure,
+    /// The run's first row to its last `merged` row with verdict `verified`:
+    /// the makespan an experiment compares. `null` with no verified merge.
+    pub time_to_last_verified_merge: figure::Figure,
     pub merges: Vec<MergeVerdict>,
 }
 
@@ -529,10 +532,32 @@ pub fn verification(events: &[&Event]) -> Verification {
         timed.len() < rows.len(),
         "a merge without a verification command records no verify time",
     );
+    let verified: Vec<&MergeVerdict> = merges
+        .iter()
+        .filter(|m| m.verdict.as_deref() == Some("verified"))
+        .collect();
+    let start = events.first().map(|e| e.at);
+    let time_to_last_verified_merge = figure::Figure::seconds(
+        verified
+            .iter()
+            .map(|m| m.at)
+            .max()
+            .zip(start)
+            .map(|(last, start)| (last - start).num_milliseconds() as f64 / 1000.0),
+        figure::Kind::Derived,
+        &["ledger", "merged-row"],
+    )
+    .covering(verified.len(), rows.len(), "merged rows in the run")
+    .limited("starts at the run's first row, which can precede the first spawn (context rows)")
+    .limited_if(
+        verified.len() < rows.len(),
+        "merges that were not verified do not extend it",
+    );
     Verification {
         merged_rows,
         verdicts: (!verdicts.is_empty()).then_some(verdicts),
         verify_secs_total,
+        time_to_last_verified_merge,
         merges,
     }
 }
@@ -942,6 +967,33 @@ mod tests {
         let r = runs(&refs, 7200, &[]);
         let ids: Vec<_> = r.iter().map(|r| (r.run.as_deref(), r.events)).collect();
         assert_eq!(ids, [(Some("r1"), 2), (Some("r2"), 3), (Some("r1"), 1)]);
+    }
+
+    /// recount-e16.1: the makespan runs from the run's first row to its last
+    /// VERIFIED merge; a reverted merge after it does not extend it, and a run
+    /// with no verified merge has none (unknown, not zero).
+    #[test]
+    fn makespan_ends_at_the_last_verified_merge() {
+        let merged = |line, at, verdict: &str| {
+            let mut e = ev(line, at, "orch", "merged", None);
+            e.verdict = Some(verdict.into());
+            e
+        };
+        let events = [
+            ev(1, "2026-08-19T07:00:00Z", "a", "acquired", Some("x")),
+            merged(2, "2026-08-19T07:02:00Z", "verified"),
+            merged(3, "2026-08-19T07:03:30Z", "verified"),
+            merged(4, "2026-08-19T07:05:00Z", "reverted"),
+        ];
+        let refs: Vec<&Event> = events.iter().collect();
+        let f = verification(&refs).time_to_last_verified_merge;
+        assert_eq!(f.value.and_then(|v| v.as_f64()), Some(210.0));
+        let c = f.coverage.expect("coverage");
+        assert_eq!((c.observed, c.eligible), (2, 3));
+
+        let none = [events[0].clone(), events[3].clone()];
+        let refs: Vec<&Event> = none.iter().collect();
+        assert_eq!(verification(&refs).time_to_last_verified_merge.value, None);
     }
 
     /// recount-90g: an orchestrator that only records context and holds the
