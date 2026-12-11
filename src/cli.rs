@@ -258,6 +258,11 @@ pub struct FrictionArgs {
     /// Also print each run's chronology: agents, waits, mail, compactions
     #[arg(long)]
     pub timeline: bool,
+    /// A plan manifest (JSON lines with `id` and `files`, as `pact plan next
+    /// --manifest` reads): lets `branches` compare each bead's declared files
+    /// with what its branch changed.
+    #[arg(long, value_name = "PATH")]
+    pub manifest: Option<PathBuf>,
 }
 
 /// The window edges shared by `sessions`, `grep` and `friction`.

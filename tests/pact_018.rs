@@ -25,6 +25,7 @@ const SOURCES: &[&str] = &[
     "estimated-gap",
     "messages",
     "git",
+    "manifest",
 ];
 
 fn truth() -> Value {

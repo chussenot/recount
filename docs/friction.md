@@ -159,7 +159,7 @@ by a source; `derived` — calculated from observed facts; `estimated` — at le
 one input inferred; `proxy`), `sources` (every source it depends on:
 `ledger`, `merged-row`, `mutex-note`, `context-row`, `plan.json`,
 `bead-closed`, `handoff`, `last-release`, `read-receipt`, `transcript`,
-`estimated-gap`, `messages` for the message findings, and `git` for the optional git evidence), `coverage`
+`estimated-gap`, `messages` for the message findings, `git` for the optional git evidence, and `manifest` for a plan manifest's declared files), `coverage`
 (`observed` of `eligible`, and the `population` in words; `null` for a figure
 about one item) and `limitations`. A figure takes the weakest kind among its
 inputs. Each finding carries `evidence_kind` and `sources` the same way (its
@@ -681,6 +681,39 @@ report on one `policy` line.
 
 The scope is the whole ledger, like `context_in_force`, not the `--since`
 window: a policy set before the window is still the one in force inside it.
+
+## What the landed branches changed
+
+`branches` reads the repository through the `merged` rows. A row names its merge
+commit, and a merge commit keeps both parents, so a branch's own work can be
+recovered after the branch is deleted: its tip is the second parent, and it
+forked at the merge base of the two parents.
+
+| Figure | What it counts | Kind |
+|---|---|---|
+| `branches` | landed branches whose change set git could give, over those the `merged` rows name | observed |
+| `pairs` | pairs of those branches | derived |
+| `file_overlap_pairs` | pairs that changed a common file | derived |
+| `hunk_overlap_pairs` | of those, pairs that changed common lines of it | derived |
+| `dry_run_conflicts` | of the file-overlapping pairs forked from one commit, those `git merge-tree` could not merge; its coverage says how many pairs were tried | derived |
+| `identical_patches` | pairs with one `git patch-id` | proxy |
+| `out_of_scope_beads` | beads whose branch changed a file its manifest entry does not list; `null` without `--manifest` | derived |
+
+These are observations. recount builds no finding and no recommendation on
+them. What they do not say:
+
+- **A shared file is not a conflict.** Over 41 pact-bench runs, 90 pairs shared
+  a file; none shared lines and none failed to merge.
+- **A clean dry-run merge is not a safe merge.** Two changes that merge can
+  still fail together; only a verification run answers that.
+- **Only landed, committed work is seen.** Uncommitted changes, branches that
+  never landed and squash merges (one parent) are outside it, and lower
+  `branches`' coverage; they are never counted as zero.
+- **Identical text is the only duplication found.**
+- **A declared file list is an estimate.** A test or a generated file outside
+  it is not a fault.
+
+The dry run writes its result into a scratch directory, not the repository.
 
 ## The validation ladder
 

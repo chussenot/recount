@@ -52,6 +52,8 @@ pub const SOURCES: &[&str] = &[
     "messages",
     // Phase 1 (D18): `git log --no-merges`, optional; absent git is `null`.
     "git",
+    // recount-e16.4: a plan manifest's declared files, given with `--manifest`.
+    "manifest",
 ];
 
 /// The kind a source contributes on its own.
@@ -123,6 +125,11 @@ impl Figure {
     /// and never stronger than `derived`, because it was calculated.
     pub fn derived_seconds(value: Option<f64>, sources: &[&'static str]) -> Self {
         Self::seconds(value, weakest(sources).min(Kind::Derived), sources)
+    }
+
+    /// The value as a count; `None` when unknown.
+    pub fn value_usize(&self) -> Option<usize> {
+        self.value.as_ref()?.as_u64().map(|v| v as usize)
     }
 
     pub fn covering(mut self, observed: usize, eligible: usize, population: &str) -> Self {

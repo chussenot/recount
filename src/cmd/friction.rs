@@ -73,6 +73,8 @@ pub struct Report {
     tokens: Option<friction::tokens::TokenReport>,
     /// Git as optional evidence: overlap facts and re-touch candidates.
     git: friction::progress::GitReport,
+    /// What the landed branches changed, pair by pair, from the merge commits.
+    branches: friction::branches::BranchReport,
     /// One agent on one bead: commits, files written, test runs, quiet time.
     attempts: Vec<friction::progress::AttemptRow>,
     summary: Vec<CategorySummary>,
@@ -442,6 +444,24 @@ pub(crate) fn analyse(
         p.handoffs = friction::handoff::edges(&msgs, &in_window, &p.beads);
     }
     findings.extend(friction::plan::findings(plan_report.as_ref(), &in_window));
+    let landed: Vec<friction::branches::Landed> = in_window
+        .iter()
+        .filter(|e| e.kind.as_deref() == Some("merged"))
+        .flat_map(|e| e.merged.iter().zip(&e.merge_commits))
+        .map(|(m, c)| friction::branches::Landed {
+            branch: m.branch.clone(),
+            bead: m.bead.clone(),
+            merge_commit: c.clone(),
+        })
+        .collect();
+    // An unreadable manifest leaves the scope unknown and says why.
+    let (declared, manifest_error) = match args.manifest.as_deref().map(read_manifest) {
+        Some(Ok(d)) => (Some(d), None),
+        Some(Err(e)) => (None, Some(e.to_string())),
+        None => (None, None),
+    };
+    let mut branches = friction::branches::report(repo, &landed, declared.as_ref());
+    branches.note = manifest_error.or(branches.note);
     // Git is optional evidence (D18), bounded to the ledger rows analysed.
     let first = in_window.iter().map(|e| e.at).min();
     let history = match first {
@@ -511,6 +531,7 @@ pub(crate) fn analyse(
         closure,
         tokens: friction::tokens::account(&sessions_out),
         git: progress.git,
+        branches,
         attempts: progress.attempts,
         agents,
         findings,
@@ -680,6 +701,26 @@ fn summarise(findings: &[Finding]) -> Vec<CategorySummary> {
         }
     }
     by.into_values().collect()
+}
+
+/// `id` -> `files`, from a plan manifest's JSON lines.
+fn read_manifest(path: &Path) -> Result<BTreeMap<String, Vec<String>>> {
+    #[derive(serde::Deserialize)]
+    struct Line {
+        id: String,
+        #[serde(default)]
+        files: Vec<String>,
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| anyhow::anyhow!("could not read the manifest {}: {e}", path.display()))?;
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let l: Line = serde_json::from_str(l)
+                .map_err(|e| anyhow::anyhow!("manifest {}: {e}", path.display()))?;
+            Ok((l.id, l.files))
+        })
+        .collect()
 }
 
 fn recommend(
@@ -1228,6 +1269,28 @@ fn digest(r: &Report, timeline: bool, w: &mut dyn Write) -> io::Result<()> {
             }
         }
         writeln!(w)?;
+    }
+
+    let b = &r.branches;
+    if let Some(n) = b.branches.value_usize() {
+        let or_unknown = |f: &friction::figure::Figure| {
+            f.value_usize()
+                .map_or("unknown".to_string(), |v| v.to_string())
+        };
+        writeln!(
+            w,
+            "\nLANDED BRANCHES (from merge commits; observation only)"
+        )?;
+        writeln!(
+            w,
+            "  {n} branch(es), {} pair(s): {} share a file, {} share lines, {} would not merge; {} identical patch(es); out of declared scope: {}",
+            or_unknown(&b.pairs),
+            or_unknown(&b.file_overlap_pairs),
+            or_unknown(&b.hunk_overlap_pairs),
+            or_unknown(&b.dry_run_conflicts),
+            or_unknown(&b.identical_patches),
+            or_unknown(&b.out_of_scope_beads),
+        )?;
     }
 
     if !r.recommendations.is_empty() {

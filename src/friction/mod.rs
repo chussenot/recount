@@ -23,6 +23,7 @@
 //! transcript, inferred and scored where it does not — and the transcript
 //! reading is [`crate::activity`]. This module only reasons over what they read.
 
+pub mod branches;
 pub mod compare;
 pub mod experiment;
 pub mod figure;

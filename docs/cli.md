@@ -375,7 +375,7 @@ Always exits 0. See [Exit codes](#exit-codes).
 
 ```text
 recount friction --repo <PATH> [--since <WHEN>] [--until <WHEN>] [--agent <NAME>]
-                 [--category <CATEGORY>]... [--gap <DURATION>] [--timeline] [--json]
+                 [--category <CATEGORY>]... [--gap <DURATION>] [--timeline] [--manifest <PATH>] [--json]
 recount friction --compare <A_JSON> <B_JSON> [--json]
 ```
 
@@ -401,6 +401,11 @@ input's absence costs, and what was found on real fleets.
   wall-clock time only means something inside one.
 - `--timeline` adds each run's chronology: agents' first and last rows and every
   finding, in time order.
+- `--manifest <PATH>` gives a plan manifest (JSON lines with `id` and `files`,
+  the file `pact plan next --manifest` reads). With it, `branches` compares each
+  bead's declared files with what its branch changed; without it that figure is
+  `null`. A manifest that cannot be read leaves it `null` and says why in
+  `branches.note`.
 - `--compare <A_JSON> <B_JSON>` reads no repository: it puts two saved
   `recount friction --json` exports side by side on a fixed list of metric keys
   (runs, findings, plan beads, merges and outcomes, closure coverage, tokens,
@@ -801,6 +806,15 @@ non-empty.
            "retouch_rate": <figure>,             // proxy: candidates, never rework
            "overlaps": [ { "path", "attempts": [ "agent/bead" ], "concurrent": true } ],
            "retouch_candidates": [ { "path", "earlier", "later", "at", "sha" } ] },
+  "branches": { "note": <string|null>,           // why the figures are null, else null
+                "branches": <figure>,            // landed branches git could still read
+                "pairs": <figure>, "file_overlap_pairs": <figure>,
+                "hunk_overlap_pairs": <figure>, "dry_run_conflicts": <figure>,
+                "identical_patches": <figure>,   // proxy for duplicated work
+                "out_of_scope_beads": <figure>,  // null without --manifest
+                "overlaps": [ { "a", "b", "files": [ … ], "hunks_overlap": false,
+                                "dry_run_conflict": <bool|null> } ],
+                "out_of_scope": [ { "bead", "branch", "files": [ … ] } ] },
   "attempts": [ { "agent", "bead", "start", "end",
                   "declared": <n|null>,           // PACT_ATTEMPT, when the spawner declared it
                   "commits": <n|null>,            // null without git
