@@ -438,7 +438,11 @@ pub struct Run {
     /// Σ over agents of (last − first). Bounds of observed activity, not
     /// continuous work.
     pub agent_span_secs: i64,
-    /// Most agents whose spans overlap at one instant.
+    /// Most agents whose spans of activity on work paths overlap at one
+    /// instant. Rows with no path (context) and rows on a `.pact/internal/`
+    /// key (the merge mutex) are left out: an orchestrator that only
+    /// coordinates is not a concurrent worker, and counting it made this read
+    /// one above `policy.concurrency-cap` (recount-90g).
     pub peak_concurrency: usize,
     /// Agents in the order their last ledger activity happened.
     pub completion_order: Vec<String>,
@@ -610,6 +614,18 @@ fn build_run(index: usize, events: &[&Event], waits: &[ledger::Wait]) -> Run {
                 events: 1,
             });
     }
+    let mut working: BTreeMap<&str, (DateTime<Utc>, DateTime<Utc>)> = BTreeMap::new();
+    for e in events.iter().filter(|e| {
+        e.kind.as_deref() != Some("expired")
+            && e.path
+                .as_deref()
+                .is_some_and(|p| !p.starts_with(".pact/internal/"))
+    }) {
+        working
+            .entry(e.agent.as_str())
+            .and_modify(|s| *s = (s.0.min(e.at), s.1.max(e.at)))
+            .or_insert((e.at, e.at));
+    }
     let agent_span_secs = agents
         .values()
         .map(|s| (s.last - s.first).num_seconds())
@@ -625,7 +641,7 @@ fn build_run(index: usize, events: &[&Event], waits: &[ledger::Wait]) -> Run {
         end,
         wall_secs: (end - start).num_seconds(),
         events: events.len(),
-        peak_concurrency: peak(agents.values().map(|s| (s.first, s.last))),
+        peak_concurrency: peak(working.values().copied()),
         agent_span_secs,
         agents,
         completion_order,
@@ -926,6 +942,30 @@ mod tests {
         let r = runs(&refs, 7200, &[]);
         let ids: Vec<_> = r.iter().map(|r| (r.run.as_deref(), r.events)).collect();
         assert_eq!(ids, [(Some("r1"), 2), (Some("r2"), 3), (Some("r1"), 1)]);
+    }
+
+    /// recount-90g: an orchestrator that only records context and holds the
+    /// merge mutex spans the whole run. Under cap 1 the peak is 1, not 2.
+    #[test]
+    fn peak_concurrency_counts_work_paths_not_the_merge_mutex() {
+        let m = ".pact/internal/merge-to-main";
+        let events = [
+            ev(1, "2026-08-19T07:00:00Z", "orch", "context", None),
+            ev(2, "2026-08-19T07:00:01Z", "a", "acquired", Some("x")),
+            ev(3, "2026-08-19T07:05:00Z", "a", "released", Some("x")),
+            ev(4, "2026-08-19T07:05:01Z", "orch", "acquired", Some(m)),
+            ev(5, "2026-08-19T07:05:02Z", "b", "acquired", Some("y")),
+            ev(6, "2026-08-19T07:05:03Z", "orch", "released", Some(m)),
+            ev(7, "2026-08-19T07:09:00Z", "b", "released", Some("y")),
+        ];
+        let refs: Vec<&Event> = events.iter().collect();
+        let r = runs(&refs, 7200, &[]);
+        assert_eq!(r[0].peak_concurrency, 1);
+        assert_eq!(
+            r[0].agents.len(),
+            3,
+            "the orchestrator is still an agent of the run"
+        );
     }
 
     /// a (wt/a) then b (wt/b, depends on a), each merged by `o` through the

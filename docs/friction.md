@@ -275,6 +275,13 @@ once. The two are reported side by side and never added. An `expired` row is
 written by the sweeper on the holder's behalf, so it bounds the run but is not
 the holder's activity.
 
+**Peak concurrency** is the most agents whose activity on work paths overlaps at
+one instant. Rows with no path (context) and rows on a `.pact/internal/` key
+(the merge mutex) do not count: an orchestrator that only coordinates spans the
+whole run, and counting it read one above `policy.concurrency-cap` in every run
+of an experiment that never exceeded its cap. Such an agent stays in the run's
+agents and in its agent-time.
+
 Transcript time is split at the same gap. A session resumed after a week is two
 active stretches, and the week is in neither.
 
