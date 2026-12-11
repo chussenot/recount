@@ -52,6 +52,7 @@ fn main() -> ExitCode {
         Command::Testify(a) => cmd::testify::run(a, cli.json),
         Command::Doctor(a) => cmd::doctor::run(a, cli.json),
         Command::Friction(a) => cmd::friction::run(a, cli.json),
+        Command::Experiment(a) => cmd::experiment::run(a, cli.json),
         Command::Completion(a) => cmd::completion::run(a, cli.json),
     };
     match result {

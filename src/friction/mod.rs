@@ -24,6 +24,7 @@
 //! reading is [`crate::activity`]. This module only reasons over what they read.
 
 pub mod compare;
+pub mod experiment;
 pub mod figure;
 pub mod handoff;
 pub mod ledger;

@@ -358,13 +358,26 @@ fn caution(a: &Side, b: &Side) -> Option<String> {
     (!why.is_empty()).then(|| why.join("; "))
 }
 
-fn load(path: &str) -> Result<Value> {
+pub(crate) fn load(path: &str) -> Result<Value> {
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
     let doc: Value = serde_json::from_str(&text).with_context(|| format!("{path} is not JSON"))?;
     if doc.get("command").and_then(Value::as_str) != Some("friction") {
         bail!("{path} is not a `recount friction --json` export");
     }
     Ok(doc)
+}
+
+/// The fixed metric keys, in output order.
+pub(crate) fn keys() -> impl Iterator<Item = &'static str> {
+    METRICS.iter().map(|(k, _)| *k)
+}
+
+/// One export's number for one of [`keys`]; `None` for a key not in the list.
+pub(crate) fn metric(doc: &Value, key: &str) -> Option<Side> {
+    METRICS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, how)| side(doc, how))
 }
 
 pub fn compare(a_path: &str, b_path: &str) -> Result<Comparison> {

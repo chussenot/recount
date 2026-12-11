@@ -70,7 +70,7 @@ patched into `spec.md`, which is treated as frozen.
 
 ## Commands
 
-Seven subcommands. `--json` is global and works on all of them.
+Eight subcommands. `--json` is global and works on all of them.
 
 ### `recount sessions`
 
@@ -438,6 +438,42 @@ the narrower one: dependencies outside the plan and the handoff threads.
 Confidence is one of `CONFIRMED`, `STRONG INDICATION`, `POSSIBLE`, `UNKNOWN`.
 There is no aggregate score. Always exits 0 when the analysis ran; see
 [Exit codes](#exit-codes).
+
+### `recount experiment`
+
+```text
+recount experiment <EXPORT>... --metric <KEY> --better <DIRECTION>
+                   [--by <CONTEXT_KEY>] [--id <EXPERIMENT>] [--json]
+```
+
+Groups `recount friction --json` exports by arm and compares one metric named
+in advance. It reads only the files named and writes nothing.
+
+- Each `<EXPORT>` must hold **exactly one run** and an `experiment` context row
+  (`pact context set experiment <id>` before the first spawn). Exports of two
+  experiments are refused unless `--id` keeps one.
+- `--by` names the context key whose value is a run's arm: `arm` by default,
+  or the policy the experiment varies, such as `policy.concurrency-cap`.
+- `--metric` is one of `friction --compare`'s keys, for example
+  `run.time_to_last_verified_merge`; an unknown key is an error that lists them.
+  `--better` is `lower` or `higher`.
+- Per arm it prints n, median and range. **A run whose value is unknown makes
+  its arm's statistics unknown**; the run is neither dropped nor read as zero.
+- With two arms it states a verdict: `difference` when their ranges do not
+  overlap, `no-difference-found` when they do. With any other number of arms
+  it prints the table and `not-evaluated`.
+- Three guardrails are fixed: `verified_tasks`, `first_pass_verification_rate`
+  (verified merges over all merged rows) and `output_tokens_per_verified_task`.
+  Each is `worse` when the favoured arm's range lies wholly on the bad side of
+  the other's.
+- **The level is `L4` only when** there are two arms with at least 5 runs each,
+  the metric is known in every run and of one evidence kind, the verdict is
+  `difference`, and no guardrail is `worse` or `unknown`. Otherwise it is
+  `L2`, and every reason is listed. This is the only place recount states L4
+  (see [friction.md](friction.md#the-validation-ladder)).
+
+A difference describes these runs on their workload. Promoting a policy from
+it is a person's decision, made with `pact context set`.
 
 ### `recount completion`
 

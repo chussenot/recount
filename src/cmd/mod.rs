@@ -13,6 +13,7 @@
 pub mod at;
 pub mod completion;
 pub mod doctor;
+pub mod experiment;
 pub mod explain;
 pub mod friction;
 pub mod grep;

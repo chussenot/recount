@@ -682,6 +682,17 @@ report on one `policy` line.
 The scope is the whole ledger, like `context_in_force`, not the `--since`
 window: a policy set before the window is still the one in force inside it.
 
+## The validation ladder
+
+A finding is an observation, and most never become more. pact's study names
+five levels: L0 an observation, L1 the same pattern in at least 3 runs, L2 a
+hypothesis with a named mechanism and a predicted change, L3 in-run evidence
+for that mechanism, and L4 a validated improvement: a comparison across runs
+with the metric named in advance, at least 5 runs per arm, and no guardrail
+worse. `recount friction` never states L4. Only
+[`recount experiment`](cli.md#recount-experiment) can, over runs somebody set up
+as arms, and it says why whenever it does not.
+
 ## Limitations
 
 - **Transcript detectors read Claude Code only.** The generic connector has no

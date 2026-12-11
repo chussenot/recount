@@ -7,7 +7,7 @@ mod common;
 
 use chrono::{DateTime, Utc};
 use common::Fixture;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 const KINDS: &[&str] = &["observed", "derived", "estimated", "proxy"];
 const UNITS: &[&str] = &["seconds", "count", "ratio"];
@@ -419,6 +419,40 @@ fn a_ledger_without_versions_says_what_it_cannot_know() {
 
 /// `--compare` reads two exports on a fixed key list. The list is the
 /// contract: changing it must change this test.
+/// recount-e16.2: `experiment` end to end on the binary. Two exports are one
+/// run per arm: a table, and never level 4.
+#[test]
+fn experiment_groups_exports_by_arm_and_refuses_level_four_on_two_runs() {
+    let f = fleet();
+    for (name, arm, secs) in [("a", "A", 100.0), ("b", "B", 150.0)] {
+        let doc = json!({
+            "command": "friction", "schema": 1,
+            "context_in_force": {"experiment": "x", "arm": arm},
+            "runs": [{"verification": {"time_to_last_verified_merge": {
+                "value": secs, "unit": "seconds", "kind": "derived",
+                "sources": ["ledger", "merged-row"], "coverage": null,
+            }}}],
+        });
+        std::fs::write(f.repo().join(format!("{name}.json")), doc.to_string()).unwrap();
+    }
+    let run = f.run(&[
+        "--json",
+        "experiment",
+        "a.json",
+        "b.json",
+        "--metric",
+        "run.time_to_last_verified_merge",
+        "--better",
+        "lower",
+    ]);
+    assert_eq!(run.code, 0, "stderr:\n{}", run.stderr);
+    let r: Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(r["verdict"], "difference");
+    assert_eq!(r["favoured"], "A");
+    assert_eq!(r["level"], "L2");
+    assert_eq!(r["primary"]["arms"][1]["median"], 150.0);
+}
+
 #[test]
 fn compare_reads_two_exports_on_a_pinned_key_list() {
     let f = fleet();

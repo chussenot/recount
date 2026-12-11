@@ -202,6 +202,15 @@ EXIT CODES
   1  a hard error: --repo is not a git repository
   2  usage error from the parser")]
     Friction(FrictionArgs),
+    /// Group `friction --json` exports by arm and compare one metric named in advance, with guardrails and a validation level
+    #[command(long_about = "\
+Group `recount friction --json` exports, one run each, by a context key (the
+arm) and compare one metric named in advance. Reports per-arm n, median and
+range, three fixed guardrails, and a validation level: L4 only with at least 5
+runs per arm, the metric known in every run, the two arms' ranges apart and no
+guardrail worse; L2 otherwise, with the reasons. A run whose value is unknown
+makes its arm unknown. Reads only the files named; writes nothing.")]
+    Experiment(ExperimentArgs),
     /// Print a shell completion script for recount's commands and flags
     #[command(long_about = "\
 Print a shell completion script for recount's commands and flags, generated
@@ -364,6 +373,25 @@ pub struct DoctorArgs {
     /// being required.
     #[arg(long, value_name = "PATH", default_value = ".")]
     pub repo: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct ExperimentArgs {
+    /// `recount friction --json` exports, each holding exactly one run
+    #[arg(value_name = "EXPORT", required = true, num_args = 1..)]
+    pub exports: Vec<String>,
+    /// The metric to compare: one of `friction --compare`'s keys
+    #[arg(long, value_name = "KEY")]
+    pub metric: String,
+    /// Which direction of the metric is the improvement
+    #[arg(long, value_enum, value_name = "DIRECTION")]
+    pub better: crate::friction::experiment::Better,
+    /// The context key whose value names a run's arm
+    #[arg(long, value_name = "CONTEXT_KEY", default_value = "arm")]
+    pub by: String,
+    /// Keep only the exports of this experiment (their `experiment` context value)
+    #[arg(long, value_name = "EXPERIMENT")]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Args)]
