@@ -2,6 +2,17 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## 0.7.0 - 2026-12-11
+#### Features
+- (**friction**) split runs at pact run ids; plan-edges critical path with work/wait accounting - (7dcdc58) - Clement Hussenot
+#### Bug Fixes
+- (**testify**) read the ledger rows a finding names in a `lines` array - (9ed381e) - Clement Hussenot
+#### Miscellaneous Chores
+- (**pact**) coordination log - (c2ef5f7) - Clement Hussenot
+- (**pact**) coordination log - (2a4e153) - Clement Hussenot
+
+- - -
+
 ## 0.6.0 - 2026-12-10
 #### Features
 - (**friction**) add the policy module the report reads - (2212b86) - Clement Hussenot
