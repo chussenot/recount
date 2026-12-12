@@ -2,6 +2,14 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## 0.9.0 - 2026-12-11
+#### Features
+- (**friction**) what the landed branches changed, pair by pair, from the merge commits - (572cce9) - Clement Hussenot
+#### Miscellaneous Chores
+- (**pact**) coordination log - (df1ccf8) - Clement Hussenot
+
+- - -
+
 ## 0.8.0 - 2026-12-11
 #### Features
 - (**experiment**) compare runs grouped by arm on a metric named in advance - (07c294b) - Clement Hussenot
